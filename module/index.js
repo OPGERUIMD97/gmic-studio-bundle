@@ -1,0 +1,6060 @@
+/**
+ * G'MIC Studio — Safelight top-level module  v0.5.2
+ *
+ * Workflow (like GIMP G'MIC):
+ * 1. Open a photo in Develop / select in Library
+ * 2. Switch to the G'MIC module
+ * 3. Pick a filter from the list
+ * 4. Adjust parameters
+ * 5. Preview / Apply → result is imported and opened in Develop
+ *
+ * v0.5.3: Send the result back to Image Layers (safelight-image-layers.inbox).
+ * v0.5.2: Batch Apply uses stack; import/open Library only after full batch; rename templates.
+ * v0.5.1: Stack rail on the right; Add fills empty slot (no overwrite); same-name templates replace.
+ * v0.5.0: Filter stack (chain Preview/Apply) + save/load as G'MIC templates.
+ * v0.4.8: Hide G'MIC-Qt baked-in Preview Type/Split chrome (Studio has View/Grid).
+ * v0.4.7: Auto-stack Apply results with source via catalog setStack (Library photo stacks).
+ * v0.4.6: openImportedPhoto uses catalog store selectAll/setActivePhoto (virtual-copies pattern).
+ * v0.4.5: After Apply/saveBeside, resolve + open the NEW photo in Develop (not the source).
+ * v0.4.4: importResults uses Output format (was hardcoding .png after JPEG bridge).
+ * v0.4.3: Apply respects Output format (JPEG→8-bit .jpg; PNG/TIFF stay 16-bit).
+ * v0.4.2: buildArgs pads point/hidden to arity (fixes Stereographic ${1-12} short args).
+ * v0.4.1: Stereographic Lab adapter + editable import keywords in Settings.
+ * v0.4.0: Experiment Lab foundation — adapter contract + Poincaré Disk adapter,
+ * grid/random job builder, contact-sheet Lab UI (no filter rewrite).
+ * v0.3.x: 16-bit Apply, multi-output, before/after View + wipe slider.
+ * v0.2.x: points, zoom, favorites, Other Layer, bridge token.
+ */
+
+import {
+  adapterForFilter,
+  listAdapters,
+  buildGridJobs,
+  buildRandomJobs,
+  estimateGridCount,
+  resolveLimits,
+} from "./lab/index.js";
+
+export function activate(api) {
+  const React = api.react;
+  const { useState, useEffect, useMemo, useRef } = React;
+
+  const DEFAULT_URL = "http://127.0.0.1:39217";
+  const MEMORY_KEY = "com.gmic.studio.filterMemory";
+  const GRID_KEY = "com.gmic.studio.previewGrid";
+  const PREVIEW_MODE_KEY = "com.gmic.studio.previewMode";
+  const LAYER_KEY = "com.gmic.studio.layerPhotos";
+  const FAVORITES_KEY = "com.gmic.studio.favorites";
+  const KNOWN_FILTERS_KEY = "com.gmic.studio.knownFilterIds";
+  const NEW_FILTERS_KEY = "com.gmic.studio.newFilterIds";
+  const FILTER_STACK_KEY = "com.gmic.studio.filterStack";
+  const STACK_TEMPLATES_KEY = "com.gmic.studio.stackTemplates";
+  const SHARED_PREFS_KEY = "com.gmic.studio.prefs";
+  const SHARED_PREF_KEYS = {
+    outputFormat: true,
+    outputQuality: true,
+    outputNameTemplate: true,
+    outputLocation: true,
+    outputSubfolderName: true,
+    importKeywords: true,
+    autoStackResults: true,
+    previewMaxEdge: true,
+    applyMaxEdge: true,
+    autoPreviewDelaySec: true,
+  };
+  const MEMORY_MAX_FILTERS = 80;
+  const FAVORITES_CAT = "Favorites";
+  const NEW_CAT = "New";
+  const GRID_PX_MIN = 8;
+  const GRID_PX_MAX = 80;
+  const GRID_PX_DEFAULT = 32;
+  const STACK_MAX_STEPS = 8;
+  // Image Layers contract: PNG at about a 2048 long edge, shared via api.variables.
+  const LAYERS_INBOX = "safelight-image-layers.inbox";
+  const LAYERS_OFFER = "safelight-image-layers.offer";
+  const LAYERS_ALIVE = "safelight-image-layers.alive";
+  const LAYER_LONG_EDGE = 2048;
+
+  // G'MIC-Qt style before/after preview layouts.
+  const PREVIEW_MODES = [
+    { id: "full", label: "Full" },
+    { id: "fwd-h", label: "Forward Horizontal" },
+    { id: "fwd-v", label: "Forward Vertical" },
+    { id: "bwd-h", label: "Backward Horizontal" },
+    { id: "bwd-v", label: "Backward Vertical" },
+    { id: "dup-top", label: "Duplicate Top" },
+    { id: "dup-left", label: "Duplicate Left" },
+    { id: "dup-bottom", label: "Duplicate Bottom" },
+    { id: "dup-right", label: "Duplicate Right" },
+    { id: "dup-h", label: "Duplicate Horizontal" },
+    { id: "dup-v", label: "Duplicate Vertical" },
+    { id: "check", label: "Checkered" },
+    { id: "check-inv", label: "Checkered Inverse" },
+  ];
+
+  function loadPreviewMode() {
+    try {
+      var id = String(localStorage.getItem(PREVIEW_MODE_KEY) || "full");
+      return PREVIEW_MODES.some(function (m) { return m.id === id; }) ? id : "full";
+    } catch (e) {
+      return "full";
+    }
+  }
+
+  function savePreviewMode(id) {
+    try { localStorage.setItem(PREVIEW_MODE_KEY, String(id || "full")); } catch (e) { /* ignore */ }
+  }
+
+  /** CSS clip-path for split compare. `pct` = wipe position 0–100 (G'MIC-Qt style). */
+  function splitClip(mode, layer, pct) {
+    // layer: "before" | "after"
+    var p = Math.max(0, Math.min(100, Number(pct)));
+    if (!Number.isFinite(p)) p = 50;
+    var q = 100 - p;
+    if (mode === "fwd-h") {
+      return layer === "before" ? "inset(0 " + q + "% 0 0)" : "inset(0 0 0 " + p + "%)";
+    }
+    if (mode === "bwd-h") {
+      return layer === "before" ? "inset(0 0 0 " + p + "%)" : "inset(0 " + q + "% 0 0)";
+    }
+    if (mode === "fwd-v") {
+      return layer === "before" ? "inset(0 0 " + q + "% 0)" : "inset(" + p + "% 0 0 0)";
+    }
+    if (mode === "bwd-v") {
+      return layer === "before" ? "inset(" + p + "% 0 0 0)" : "inset(0 0 " + q + "% 0)";
+    }
+    return null;
+  }
+
+  function isSplitMode(mode) {
+    return mode === "fwd-h" || mode === "fwd-v" || mode === "bwd-h" || mode === "bwd-v";
+  }
+
+  function splitAxis(mode) {
+    return mode === "fwd-v" || mode === "bwd-v" ? "v" : "h";
+  }
+
+  function isDupMode(mode) {
+    return String(mode || "").indexOf("dup-") === 0;
+  }
+
+  function isCheckMode(mode) {
+    return mode === "check" || mode === "check-inv";
+  }
+
+  function checkerMask(mode, cellPx) {
+    var c = Math.max(8, cellPx || 32);
+    // White = show after; transparent = reveal before underneath.
+    // Origin at image center (50%/50%), same as the preview grid.
+    var whiteFirst = mode !== "check-inv";
+    return (
+      "repeating-conic-gradient(" +
+      (whiteFirst ? "#000 0% 25%, transparent 0% 50%" : "transparent 0% 25%, #000 0% 50%") +
+      ") 50% 50% / " + c + "px " + c + "px"
+    );
+  }
+
+  /**
+   * Preview grid / rulers: lines through the middle of each cell, pattern
+   * centered on the image so (50%, 50%) always lands on a grid intersection
+   * (G'MIC point space: 50,50 = optical / image center).
+   */
+  function centerOriginGridStyle(gridSizePx) {
+    var n = Math.max(GRID_PX_MIN, Number(gridSizePx) || GRID_PX_DEFAULT);
+    var line = function (axis, color) {
+      // axis: "right" = vertical lines, "bottom" = horizontal lines
+      return (
+        "linear-gradient(to " + axis + ", " +
+        "transparent calc(50% - 0.5px), " +
+        color + " calc(50% - 0.5px), " +
+        color + " calc(50% + 0.5px), " +
+        "transparent calc(50% + 0.5px))"
+      );
+    };
+    return {
+      backgroundImage: [
+        line("right", "rgba(255,255,255,0.22)"),
+        line("bottom", "rgba(255,255,255,0.22)"),
+        line("right", "rgba(0,0,0,0.3)"),
+        line("bottom", "rgba(0,0,0,0.3)"),
+      ].join(","),
+      backgroundSize: n + "px " + n + "px",
+      backgroundPosition: "50% 50%",
+    };
+  }
+
+  function centerOriginRulerStyle(axis, gridSizePx) {
+    var n = Math.max(GRID_PX_MIN, Number(gridSizePx) || GRID_PX_DEFAULT);
+    var to = axis === "x" ? "right" : "bottom";
+    return {
+      backgroundImage:
+        "linear-gradient(to " + to + ", " +
+        "transparent calc(50% - 0.5px), " +
+        "rgba(255,255,255,0.55) calc(50% - 0.5px), " +
+        "rgba(255,255,255,0.55) calc(50% + 0.5px), " +
+        "transparent calc(50% + 0.5px)), rgba(0,0,0,0.35)",
+      backgroundSize: axis === "x" ? n + "px 100%" : "100% " + n + "px",
+      backgroundPosition: "50% 50%",
+    };
+  }
+
+  function loadGridPrefs() {
+    try {
+      var raw = localStorage.getItem(GRID_KEY);
+      if (!raw) return { on: false, sizePx: GRID_PX_DEFAULT };
+      var p = JSON.parse(raw);
+      var size = Number(p && (p.sizePx != null ? p.sizePx : p.sizePct));
+      // Migrate old %-prefs to a sensible pixel default.
+      if (p && p.sizePx == null && p.sizePct != null) size = GRID_PX_DEFAULT;
+      if (!Number.isFinite(size)) size = GRID_PX_DEFAULT;
+      return {
+        on: !!(p && p.on),
+        sizePx: Math.max(GRID_PX_MIN, Math.min(GRID_PX_MAX, Math.round(size))),
+      };
+    } catch (e) {
+      return { on: false, sizePx: GRID_PX_DEFAULT };
+    }
+  }
+
+  function saveGridPrefs(prefs) {
+    try {
+      localStorage.setItem(GRID_KEY, JSON.stringify({
+        on: !!(prefs && prefs.on),
+        sizePx: Math.max(
+          GRID_PX_MIN,
+          Math.min(GRID_PX_MAX, Math.round(Number(prefs && prefs.sizePx) || GRID_PX_DEFAULT))
+        ),
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadLayerPrefs() {
+    try {
+      var raw = localStorage.getItem(LAYER_KEY);
+      if (!raw) return { front: "", back: "" };
+      var p = JSON.parse(raw);
+      return {
+        front: p && p.front ? String(p.front) : "",
+        back: p && p.back ? String(p.back) : "",
+      };
+    } catch (e) {
+      return { front: "", back: "" };
+    }
+  }
+
+  function saveLayerPrefs(front, back) {
+    try {
+      localStorage.setItem(LAYER_KEY, JSON.stringify({
+        front: front ? String(front) : "",
+        back: back ? String(back) : "",
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  /** Ordered list of favorited filter ids (first = top of Favorites). */
+  function loadFavorites() {
+    try {
+      var raw = localStorage.getItem(FAVORITES_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      var out = [];
+      var seen = Object.create(null);
+      parsed.forEach(function (id) {
+        var s = String(id || "");
+        if (!s || seen[s]) return;
+        seen[s] = true;
+        out.push(s);
+      });
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveFavorites(ids) {
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.isArray(ids) ? ids : []));
+    } catch (e) { /* ignore */ }
+  }
+
+  /** Deduped string-id list from localStorage (shared bridge ↔ api). */
+  function loadIdList(key) {
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      var out = [];
+      var seen = Object.create(null);
+      parsed.forEach(function (id) {
+        var s = String(id || "");
+        if (!s || seen[s]) return;
+        seen[s] = true;
+        out.push(s);
+      });
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveIdList(key, ids) {
+    try {
+      localStorage.setItem(key, JSON.stringify(Array.isArray(ids) ? ids : []));
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadKnownFilterIds() { return loadIdList(KNOWN_FILTERS_KEY); }
+  function saveKnownFilterIds(ids) { saveIdList(KNOWN_FILTERS_KEY, ids); }
+  function loadNewFilterIds() { return loadIdList(NEW_FILTERS_KEY); }
+  function saveNewFilterIds(ids) { saveIdList(NEW_FILTERS_KEY, ids); }
+
+  /**
+   * After a catalogue load: first snapshot seeds "known" (nothing marked new).
+   * Later loads mark ids that were not in known as New (chip + badge), shared
+   * across bridge/api. Returns the active new-id list.
+   */
+  function noteCatalogueFilters(filters) {
+    var current = [];
+    var currentSet = Object.create(null);
+    (Array.isArray(filters) ? filters : []).forEach(function (f) {
+      if (!f || f.id == null) return;
+      var id = String(f.id);
+      if (!id || currentSet[id]) return;
+      currentSet[id] = true;
+      current.push(id);
+    });
+    var known = loadKnownFilterIds();
+    if (!known.length) {
+      saveKnownFilterIds(current);
+      // Keep any prior "new" marks that still exist (e.g. other variant wrote them).
+      var kept = loadNewFilterIds().filter(function (id) { return currentSet[id]; });
+      saveNewFilterIds(kept);
+      return kept;
+    }
+    var knownSet = Object.create(null);
+    known.forEach(function (id) { knownSet[id] = true; });
+    var added = current.filter(function (id) { return !knownSet[id]; });
+    var prevNew = loadNewFilterIds().filter(function (id) { return currentSet[id]; });
+    var merged = [];
+    var seen = Object.create(null);
+    added.concat(prevNew).forEach(function (id) {
+      if (seen[id]) return;
+      seen[id] = true;
+      merged.push(id);
+    });
+    saveNewFilterIds(merged);
+    saveKnownFilterIds(current);
+    return merged;
+  }
+
+  function clearNewFilterMarks() {
+    saveNewFilterIds([]);
+    return [];
+  }
+
+  function newStackSlotId() {
+    return "s" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+  }
+
+  function cloneValues(values) {
+    try {
+      return JSON.parse(JSON.stringify(values || {}));
+    } catch (e) {
+      return Object.assign({}, values || {});
+    }
+  }
+
+  /** Persistable stack step (no live filter object). */
+  function normalizeStackStep(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var filterId = raw.filterId != null ? String(raw.filterId) : "";
+    var command = raw.command != null ? String(raw.command) : "";
+    if (!filterId && !command) return null;
+    return {
+      slotId: raw.slotId ? String(raw.slotId) : newStackSlotId(),
+      filterId: filterId,
+      command: command,
+      name: raw.name ? String(raw.name) : command || filterId || "Filter",
+      values: cloneValues(raw.values),
+      enabled: raw.enabled !== false,
+    };
+  }
+
+  /** Symmetric 4-corner Page Curl (mirrored fold tips, same radius). */
+  var BUILTIN_4FOLD_ID = "builtin_4_vouwen_sym";
+  var BUILTIN_4FOLD_SEED_KEY = "com.gmic.studio.builtinStackSeed";
+  var BUILTIN_4FOLD_SEED_VER = "4curl-sym-v1";
+
+  function pageCurlCornerStep(corner, x, y, radius) {
+    return normalizeStackStep({
+      filterId: "Deformations/Page Curl",
+      command: "fx_page_curl",
+      name: "Page Curl",
+      values: {
+        corner_2: corner,
+        fold_corner_position_3: Number(x).toFixed(2) + "," + Number(y).toFixed(2),
+        curl_radius_4: radius,
+        back_side_6: 0,
+        swap_layers_7: false,
+        back_side_tint_color_opacity_8: "246,241,229,89",
+        shading_10: 100,
+        shadow_opacity_11: 60,
+        shadow_softness_12: 60,
+        light_azimuth_deg_13: 30,
+        light_elevation_deg_14: 50,
+        background_color_16: "255,255,255,0",
+      },
+      enabled: true,
+    });
+  }
+
+  function builtinFourFoldStack(inset, radius) {
+    var d = inset == null ? 30 : Number(inset);
+    var r = radius == null ? 18 : Number(radius);
+    if (!(d > 0) || d >= 50) d = 30;
+    if (!(r > 0)) r = 18;
+    var x2 = 100 - d;
+    var y2 = 100 - d;
+    return [
+      pageCurlCornerStep(0, d, d, r),
+      pageCurlCornerStep(1, x2, d, r),
+      pageCurlCornerStep(2, d, y2, r),
+      pageCurlCornerStep(3, x2, y2, r),
+    ].filter(Boolean);
+  }
+
+  function ensureBuiltinFourFold() {
+    var steps = builtinFourFoldStack(30, 18);
+    try {
+      var templates = [];
+      var rawTpl = localStorage.getItem(STACK_TEMPLATES_KEY);
+      if (rawTpl) {
+        var parsed = JSON.parse(rawTpl);
+        if (Array.isArray(parsed)) templates = parsed;
+      }
+      var idx = templates.findIndex(function (t) {
+        return t && (t.id === BUILTIN_4FOLD_ID || String(t.name || "") === "4 vouwen (sym)");
+      });
+      var entry = {
+        id: BUILTIN_4FOLD_ID,
+        name: "4 vouwen (sym)",
+        savedAt: Date.now(),
+        steps: steps.map(function (s) {
+          return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
+        }),
+      };
+      if (idx >= 0) templates[idx] = entry;
+      else templates.unshift(entry);
+      localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));
+    } catch (e) { /* ignore */ }
+    try {
+      if (localStorage.getItem(BUILTIN_4FOLD_SEED_KEY) !== BUILTIN_4FOLD_SEED_VER) {
+        localStorage.setItem(
+          FILTER_STACK_KEY,
+          JSON.stringify(steps.map(function (s) {
+            return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
+          }))
+        );
+        localStorage.setItem(BUILTIN_4FOLD_SEED_KEY, BUILTIN_4FOLD_SEED_VER);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadFilterStack() {
+    ensureBuiltinFourFold();
+    try {
+      var raw = localStorage.getItem(FILTER_STACK_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveFilterStack(steps) {
+    try {
+      var list = (Array.isArray(steps) ? steps : []).map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
+      localStorage.setItem(FILTER_STACK_KEY, JSON.stringify(list));
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadStackTemplates() {
+    ensureBuiltinFourFold();
+    try {
+      var raw = localStorage.getItem(STACK_TEMPLATES_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .map(function (t) {
+          if (!t || typeof t !== "object") return null;
+          var steps = Array.isArray(t.steps)
+            ? t.steps.map(normalizeStackStep).filter(Boolean)
+            : [];
+          if (!steps.length) return null;
+          return {
+            id: t.id ? String(t.id) : newStackSlotId(),
+            name: t.name ? String(t.name) : "Untitled",
+            savedAt: Number(t.savedAt) || Date.now(),
+            steps: steps,
+          };
+        })
+        .filter(Boolean);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveStackTemplates(list) {
+    try {
+      localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(Array.isArray(list) ? list : []));
+    } catch (e) { /* ignore */ }
+  }
+
+  function resolveStackFilter(step, filters) {
+    if (!step) return null;
+    var list = Array.isArray(filters) ? filters : [];
+    if (step.filterId) {
+      var byId = list.find(function (f) { return f && f.id === step.filterId; });
+      if (byId) return byId;
+    }
+    if (step.command) {
+      var byCmd = list.find(function (f) { return f && f.command === step.command; });
+      if (byCmd) return byCmd;
+    }
+    return null;
+  }
+
+  function enabledStackSteps(steps) {
+    return (Array.isArray(steps) ? steps : []).filter(function (s) { return s && s.enabled !== false; });
+  }
+
+  function stackFilterLabel(steps) {
+    var en = enabledStackSteps(steps);
+    if (!en.length) return "gmic";
+    if (en.length === 1) return en[0].name || en[0].command || "gmic";
+    return en.map(function (s) { return s.name || s.command || "?"; }).join(" + ");
+  }
+
+  /** Pixel size that fits natW×natH inside the stage (may upscale small thumbs). */
+  function computeFitSize(natW, natH, stageW, stageH) {
+    var sw = Math.max(1, stageW || 1);
+    var sh = Math.max(1, stageH || 1);
+    if (!(natW > 0) || !(natH > 0)) return { w: sw, h: sh };
+    var s = Math.min(sw / natW, sh / natH);
+    return {
+      w: Math.max(1, Math.round(natW * s)),
+      h: Math.max(1, Math.round(natH * s)),
+    };
+  }
+
+  api.registerSettings({
+    fields: [
+      {
+        key: "bridgeUrl",
+        label: "Bridge URL",
+        type: "string",
+        default: DEFAULT_URL,
+        description: "URL of the running gmic-bridge. Allow it once when asked.",
+      },
+      {
+        key: "bridgeToken",
+        label: "Bridge token",
+        type: "string",
+        default: "",
+        description: "Shown in the bridge terminal at start-up (also in ~/.config/safelight-gmic-bridge/token).",
+      },
+      {
+        key: "outputFormat",
+        label: "Output format",
+        type: "select",
+        default: "jpg",
+        options: [
+          { value: "jpg", label: "JPEG (.jpg)" },
+          { value: "png", label: "PNG (.png)" },
+          { value: "tif", label: "TIFF (.tif)" },
+        ],
+        description:
+          "File type written on Apply / batch. JPEG is always 8-bit; PNG/TIFF Apply uses 16-bit when possible.",
+      },
+      {
+        key: "outputQuality",
+        label: "JPEG quality (1–100)",
+        type: "number",
+        default: 100,
+        min: 1,
+        max: 100,
+        step: 1,
+        description: "Only used when Output format is JPEG. 100 = maximum quality.",
+      },
+      {
+        key: "outputNameTemplate",
+        label: "Output filename template",
+        type: "string",
+        default: "{name}_gmic_{filter}",
+        description:
+          "Tokens: {name}, {filter}, {stamp}, {date}, {time}, {id}, {seq}. " +
+          "Default + “same folder” → quick saveBeside (`{name}_gmic`). " +
+          "Custom template → importFiles with this name. Extension from Output format.",
+      },
+      {
+        key: "outputLocation",
+        label: "Save applied images to",
+        type: "select",
+        default: "same",
+        options: [
+          { value: "same", label: "Same folder as the original" },
+          { value: "gmic", label: "GMIC subfolder next to the original" },
+          { value: "gmic-root", label: "Top-level GMIC folder in the project" },
+        ],
+        description:
+          "Same folder + default template → saveBeside. " +
+          "GMIC folder / custom template → importFiles. Stacking works either way.",
+      },
+      {
+        key: "outputSubfolderName",
+        label: "GMIC subfolder name",
+        type: "string",
+        default: "GMIC",
+        description: "Used when saving to a GMIC subfolder (next to original or top-level).",
+      },
+      {
+        key: "importKeywords",
+        label: "Import keywords",
+        type: "string",
+        default: "gmic, gmic-studio",
+        description:
+          "Comma-separated keywords on Apply (both save paths). Leave empty for none.",
+      },
+      {
+        key: "autoStackResults",
+        label: "Auto-stack Apply results with source",
+        type: "boolean",
+        default: true,
+        description:
+          "After Apply, group the new file with the source photo in a Library stack " +
+          "(Safelight photo stacking). Cover stays the source. Turn off to leave results ungrouped.",
+      },
+      {
+        key: "scriptsFolder",
+        label: "Custom scripts folder (info)",
+        type: "string",
+        default: "~/.config/safelight-gmic-bridge/scripts",
+        description:
+          "Put your .gmic files with #@gui filters here, then Reconnect. " +
+          "An example filter is created automatically. Override the folder with GMIC_BRIDGE_SCRIPTS on the bridge.",
+      },
+      {
+        key: "previewMaxEdge",
+        label: "Preview size (long edge, px)",
+        type: "number",
+        default: 1024,
+        min: 256,
+        max: 4096,
+        step: 64,
+        description: "Long-edge cap for previews. Host sliders default to 0–100 if min/max are omitted.",
+      },
+      {
+        key: "applyMaxEdge",
+        label: "Apply size (long edge, px, 0 = full size)",
+        type: "number",
+        default: 0,
+        min: 0,
+        max: 8192,
+        step: 64,
+        description: "Resolution used for Apply and batch. 0 = full resolution of the photo.",
+      },
+      {
+        key: "autoPreviewDelaySec",
+        label: "Auto-preview delay (seconds, 0 = off)",
+        type: "number",
+        default: 10,
+        min: 0,
+        max: 120,
+        step: 1,
+        description: "After you change a filter or slider, wait this long then run Preview automatically.",
+      },
+    ],
+  });
+
+  function loadSharedPrefs() {
+    try {
+      var raw = localStorage.getItem(SHARED_PREFS_KEY);
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveSharedPref(key, value) {
+    if (!SHARED_PREF_KEYS[key]) return;
+    try {
+      var prefs = loadSharedPrefs();
+      prefs[key] = value;
+      localStorage.setItem(SHARED_PREFS_KEY, JSON.stringify(prefs));
+    } catch (e) { /* ignore */ }
+  }
+
+  /** Push shared prefs into this extension's host Settings UI so both variants show the same values. */
+  function syncSharedPrefsToHostSettings() {
+    var prefs = loadSharedPrefs();
+    Object.keys(SHARED_PREF_KEYS).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(prefs, key)) return;
+      try {
+        if (api.settings && typeof api.settings.set === "function") {
+          api.settings.set(key, prefs[key]);
+        }
+      } catch (e) { /* ignore */ }
+    });
+  }
+
+  try {
+    syncSharedPrefsToHostSettings();
+    if (api.settings && typeof api.settings.onChange === "function") {
+      api.settings.onChange(function (key, value) {
+        saveSharedPref(key, value);
+      });
+    }
+  } catch (e) { /* ignore */ }
+
+  function setting(key, fallback) {
+    // Host Settings UI is source of truth for this variant (onChange mirrors into shared).
+    try {
+      var host = api.settings.get(key);
+      if (host !== undefined && host !== null) return host;
+    } catch (e) { /* ignore */ }
+    if (SHARED_PREF_KEYS[key]) {
+      var prefs = loadSharedPrefs();
+      // Own-property so false / 0 / "" (clear keywords) stay valid shared values.
+      if (Object.prototype.hasOwnProperty.call(prefs, key)) return prefs[key];
+    }
+    return fallback;
+  }
+
+  function getBridgeUrl() {
+    return String(setting("bridgeUrl", DEFAULT_URL)).replace(/\/$/, "");
+  }
+
+  function maxEdge(kind) {
+    var n = Number(setting(kind === "preview" ? "previewMaxEdge" : "applyMaxEdge", kind === "preview" ? 1024 : 0));
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
+
+  function outputConfig() {
+    var fmt = String(setting("outputFormat", "jpg")).toLowerCase();
+    if (fmt === "jpeg") fmt = "jpg";
+    if (fmt === "tiff") fmt = "tif";
+    if (fmt !== "jpg" && fmt !== "png" && fmt !== "tif") fmt = "jpg";
+    var q = Number(setting("outputQuality", 100));
+    if (!Number.isFinite(q)) q = 100;
+    q = Math.max(1, Math.min(100, Math.round(q)));
+    var mime =
+      fmt === "png" ? "image/png" : fmt === "tif" ? "image/tiff" : "image/jpeg";
+    return { ext: fmt, quality: q, mime: mime };
+  }
+
+  /**
+   * Apply/batch bit depth from Output format.
+   * JPEG cannot store 16-bit → 8. PNG/TIFF → 16 for cleaner Apply.
+   */
+  function applyBitDepth() {
+    return outputConfig().ext === "jpg" ? 8 : 16;
+  }
+
+  /** Comma/semicolon-separated keywords from Settings → unique non-empty strings. */
+  function parseImportKeywords(raw) {
+    var text = raw == null ? "" : String(raw);
+    var seen = Object.create(null);
+    var out = [];
+    text.split(/[,;]+/).forEach(function (part) {
+      var k = String(part || "").trim();
+      if (!k) return;
+      var id = k.toLowerCase();
+      if (seen[id]) return;
+      seen[id] = true;
+      out.push(k);
+    });
+    return out;
+  }
+
+  /**
+   * Attach Import keywords to catalogue photos (needed after saveBeside,
+   * which has no keywords option — importFiles already tags at import time).
+   */
+  async function applyImportKeywordsToPhotos(photoIds) {
+    var kw = parseImportKeywords(setting("importKeywords", "gmic, gmic-studio"));
+    if (!kw.length) return { ok: false, reason: "empty" };
+    var ids = (photoIds || []).map(function (id) { return String(id); }).filter(Boolean);
+    if (!ids.length) return { ok: false, reason: "no-ids" };
+
+    var addFn = null;
+    try {
+      var store = getCatalogStoreState();
+      if (store && typeof store.addKeywords === "function") addFn = store.addKeywords.bind(store);
+    } catch (e) { /* ignore */ }
+    if (!addFn && api.catalog && typeof api.catalog.addKeywords === "function") {
+      addFn = api.catalog.addKeywords.bind(api.catalog);
+    }
+    if (!addFn) {
+      console.warn("[gmic-studio] addKeywords unavailable — keywords not applied:", kw);
+      return { ok: false, reason: "no-api" };
+    }
+    try {
+      await addFn(ids, kw);
+      console.log("[gmic-studio] keywords →", kw, "on", ids.length, "photo(s)");
+      return { ok: true, keywords: kw, ids: ids };
+    } catch (e) {
+      console.warn("[gmic-studio] addKeywords failed", e);
+      return { ok: false, reason: "error", error: e };
+    }
+  }
+
+  function loadFilterMemory() {
+    try {
+      var raw = localStorage.getItem(MEMORY_KEY);
+      if (!raw) return { lastFilterId: null, lastCategory: "All", byId: {} };
+      var parsed = JSON.parse(raw);
+      return {
+        lastFilterId: parsed && parsed.lastFilterId ? String(parsed.lastFilterId) : null,
+        lastCategory: parsed && parsed.lastCategory ? String(parsed.lastCategory) : "All",
+        byId: parsed && parsed.byId && typeof parsed.byId === "object" ? parsed.byId : {},
+      };
+    } catch (e) {
+      return { lastFilterId: null, lastCategory: "All", byId: {} };
+    }
+  }
+
+  function saveFilterMemory(filterId, values, category) {
+    if (!filterId) return;
+    try {
+      var mem = loadFilterMemory();
+      mem.lastFilterId = filterId;
+      if (category) mem.lastCategory = category;
+      mem.byId = mem.byId || {};
+      mem.byId[filterId] = { values: values || {}, savedAt: Date.now() };
+      var entries = Object.keys(mem.byId).map(function (id) {
+        return { id: id, savedAt: (mem.byId[id] && mem.byId[id].savedAt) || 0 };
+      });
+      if (entries.length > MEMORY_MAX_FILTERS) {
+        entries.sort(function (a, b) { return a.savedAt - b.savedAt; });
+        entries.slice(0, entries.length - MEMORY_MAX_FILTERS).forEach(function (e) {
+          delete mem.byId[e.id];
+        });
+      }
+      localStorage.setItem(MEMORY_KEY, JSON.stringify(mem));
+    } catch (e) {
+      console.warn("[gmic-studio] saveFilterMemory", e);
+    }
+  }
+
+  function valuesFor(filter) {
+    var base = defaultsFor(filter);
+    if (!filter) return base;
+    var mem = loadFilterMemory();
+    var saved = mem.byId && mem.byId[filter.id];
+    if (saved && saved.values && typeof saved.values === "object") {
+      return Object.assign({}, base, saved.values);
+    }
+    return base;
+  }
+
+  // Safelight's api.network.fetch only works after the person has allowed the
+  // origin (permissions.userOrigins). requestAccess shows the Allow dialog once.
+  async function ensureBridgeOrigin() {
+    var originUrl = getBridgeUrl();
+    if (!api.network || typeof api.network.requestAccess !== "function") return originUrl;
+    var allowed = true;
+    if (typeof api.network.hasAccess === "function") {
+      try { allowed = await api.network.hasAccess(originUrl); } catch (e) { allowed = false; }
+    } else {
+      allowed = false;
+    }
+    if (!allowed) {
+      allowed = await api.network.requestAccess(originUrl);
+    }
+    if (!allowed) {
+      throw new Error("Safelight hasn't been allowed to connect to " + originUrl);
+    }
+    return originUrl;
+  }
+
+  async function bridgeFetch(path, options) {
+    options = options || {};
+    var base = await ensureBridgeOrigin();
+    var url = base + path;
+    var headers = Object.assign({}, options.headers || {});
+    var token = String(setting("bridgeToken", "")).trim();
+    if (token) headers["X-Gmic-Token"] = token;
+    var doFetch = (api.network && api.network.fetch) || fetch;
+    return doFetch(url, Object.assign({}, options, { headers: headers }));
+  }
+
+  async function errorFrom(res) {
+    var msg = "Bridge " + res.status;
+    try {
+      var j = await res.json();
+      if (j.error) msg = j.error;
+    } catch (e) {}
+    return new Error(msg);
+  }
+
+  async function checkBridge() {
+    try {
+      const res = await bridgeFetch("/health");
+      if (!res.ok) return { ok: false, error: "HTTP " + res.status };
+      return { ok: true, ...(await res.json()) };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  }
+
+  async function loadFilters(force) {
+    try {
+      var path = "/filters" + (force ? "?force=1" : "");
+      const res = await bridgeFetch(path);
+      if (!res.ok) throw await errorFrom(res);
+      const data = await res.json();
+      return {
+        filters: data.filters || [],
+        source: data.source || "unknown",
+        count: data.count || (data.filters || []).length,
+        warning: data.warning || null,
+        gmicVersion: data.gmicVersion || null,
+      };
+    } catch (err) {
+      console.warn("[gmic-studio] filters load failed", err);
+      return { filters: [], source: "error", count: 0, warning: String(err.message || err) };
+    }
+  }
+
+  function clamp(n, lo, hi) {
+    if (Number.isFinite(lo) && n < lo) return lo;
+    if (Number.isFinite(hi) && n > hi) return hi;
+    return n;
+  }
+
+  /**
+   * Expand a multi-value param (point / hidden value(a,b) / color) to exactly `need`
+   * comma-separated numbers. Short values (e.g. hidden "50" with arity 2) used to
+   * drop an argument and break filters like fx_project_stereographic (${1-12}).
+   */
+  function expandArityValue(v, fallback, need, asByte) {
+    var nNeed = need > 0 ? need : 1;
+    var defParts = String(fallback != null ? fallback : "0").split(",");
+    var parts = String(v != null ? v : fallback != null ? fallback : "0")
+      .split(",")
+      .map(function (s) {
+        var x = Number(String(s).trim());
+        return Number.isFinite(x) ? x : NaN;
+      });
+    var out = [];
+    for (var i = 0; i < nNeed; i++) {
+      var x = parts[i];
+      if (!Number.isFinite(x)) {
+        var d = Number(String(defParts[i] != null ? defParts[i] : defParts[defParts.length - 1] || "0").trim());
+        x = Number.isFinite(d) ? d : 0;
+      }
+      if (asByte) x = Math.max(0, Math.min(255, Math.round(x)));
+      out.push(x);
+    }
+    return out.join(",");
+  }
+
+  /**
+   * Arguments in G'MIC command order. Every parameter with arity > 0 is included
+   * (also hidden button/value parameters), so positions never shift.
+   */
+  function buildArgs(filter, values) {
+    if (!filter) return [];
+    values = values || {};
+    // Stereographic stores previous Center in hidden p_10. Without G'MIC-Qt status
+    // feedback, keep it equal to Center so arity stays 2 and radius does not drift.
+    if (filter.command === "fx_project_stereographic" && values.center_3 != null) {
+      values = Object.assign({}, values, { p_10: values.center_3 });
+    }
+    return (filter.params || [])
+      .filter(function (p) { return p.arity > 0; })
+      .map(function (p) {
+        var v = values[p.key] != null ? values[p.key] : p.default;
+        switch (p.type) {
+          case "bool":
+            return v ? 1 : 0;
+          case "choice":
+            return Math.max(0, Math.round(Number(v) || 0));
+          case "int":
+            return Math.round(clamp(Number(v) || 0, p.min, p.max));
+          case "float": {
+            var n = Number(v);
+            if (!Number.isFinite(n)) n = Number(p.default) || 0;
+            return +clamp(n, p.min, p.max).toFixed(4);
+          }
+          case "color": {
+            // Pad/trim to the filter's channel arity (RGB=3 or RGBA=4).
+            // Stale remembered "0,0,0" must not drop a required alpha and shift later args.
+            var colorNeed = p.arity > 0 ? p.arity : 3;
+            return expandArityValue(v, p.default || "0,0,0", colorNeed, true);
+          }
+          case "point":
+            return expandArityValue(v, p.default || "50,50", p.arity > 0 ? p.arity : 2, false);
+          case "hidden":
+            return expandArityValue(v, p.default != null ? p.default : "0", p.arity > 0 ? p.arity : 1, false);
+          default:
+            return String(v == null ? "" : v);
+        }
+      });
+  }
+
+  function commandPreview(filter, values) {
+    if (!filter) return "";
+    var args = buildArgs(filter, values).map(function (a) {
+      return typeof a === "string" && !/^-?[\d.,e+-]+$/i.test(a) ? '"' + a + '"' : String(a);
+    });
+    return filter.command + (args.length ? " " + args.join(",") : "");
+  }
+
+  function safeName(s) {
+    return String(s || "gmic")
+      .replace(/[\\/:*?"<>|]+/g, "-")
+      .replace(/\s+/g, "_")
+      .replace(/[^\w.\-\[\]()]+/g, "")
+      .replace(/_+/g, "_")
+      .replace(/^_|_$/g, "")
+      .slice(0, 120) || "gmic";
+  }
+
+  function stripExtension(filename) {
+    var s = String(filename || "");
+    var i = s.lastIndexOf(".");
+    return i > 0 ? s.slice(0, i) : s;
+  }
+
+  /** One path segment safe for Safelight importFiles folder option. */
+  function safeFolderSegment(s) {
+    return String(s || "")
+      .replace(/[\\/]+/g, "")
+      .replace(/[^\w.\- \[\]()]+/g, "")
+      .trim()
+      .slice(0, 64);
+  }
+
+  function normalizeProjectFolder(folder) {
+    return String(folder || "")
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "")
+      .split("/")
+      .map(safeFolderSegment)
+      .filter(Boolean)
+      .join("/");
+  }
+
+  /**
+   * Resolve importFiles `folder` for a source photo.
+   * - same: photo's folder
+   * - gmic: <photo.folder>/GMIC (or GMIC at root)
+   * - gmic-root: top-level GMIC
+   */
+  function resolveImportFolder(photoId) {
+    var mode = String(setting("outputLocation", "same"));
+    var sub = safeFolderSegment(setting("outputSubfolderName", "GMIC")) || "GMIC";
+    var photo = photoId ? photoRecordForId(photoId) : null;
+    var base = "";
+    if (photo) {
+      if (typeof photo.folder === "string") base = photo.folder;
+      else if (typeof photo.relPath === "string" && photo.relPath.indexOf("/") >= 0) {
+        base = photo.relPath.split("/").slice(0, -1).join("/");
+      }
+    }
+    base = normalizeProjectFolder(base);
+    if (mode === "gmic-root") return sub;
+    if (mode === "gmic") return base ? base + "/" + sub : sub;
+    return base; // same folder ("" = project root)
+  }
+
+  /** Original catalogue filename (no extension) for a photo id. */
+  function photoBaseName(photoId) {
+    var id = photoId;
+    if (!id) {
+      var ids = getSelectedPhotoIds();
+      id = ids[0] || null;
+    }
+    var photo = id ? photoRecordForId(id) : null;
+    var raw =
+      (photo && (photo.filename || photo.name || photo.displayName || photo.title)) ||
+      "";
+    var base = safeName(stripExtension(raw));
+    return base || "photo";
+  }
+
+  var DEFAULT_OUTPUT_NAME_TEMPLATE = "{name}_gmic_{filter}";
+
+  /**
+   * Output base name from settings template (Advanced Exif Tools-style tokens).
+   * ctx: { name, filter, id, seq }
+   */
+  function renderOutputBase(ctx) {
+    var tpl = String(setting("outputNameTemplate", DEFAULT_OUTPUT_NAME_TEMPLATE) || DEFAULT_OUTPUT_NAME_TEMPLATE);
+    var now = new Date();
+    function pad(n) {
+      return String(n).padStart(2, "0");
+    }
+    var stamp = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    var tokens = {
+      name: ctx.name || "photo",
+      filter: safeName(ctx.filter || "gmic"),
+      stamp: stamp,
+      date: "" + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()),
+      time: pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds()),
+      id: ctx.id ? String(ctx.id).slice(0, 8) : "",
+      seq: ctx.seq != null ? String(ctx.seq) : "1",
+    };
+    var base = tpl.replace(/\{(name|filter|stamp|date|time|id|seq)\}/gi, function (_m, key) {
+      return tokens[String(key).toLowerCase()] || "";
+    });
+    base = safeName(base);
+    // Ensure uniqueness when template has no time/seq token.
+    if (!/\{stamp\}|\{time\}|\{date\}|\{seq\}|\{id\}/i.test(tpl)) {
+      base = safeName(base + "_" + stamp);
+    }
+    return base || "gmic";
+  }
+
+  /** True when the filename template is still the built-in default (or empty / `{name}_gmic`). */
+  function outputNameTemplateIsDefault() {
+    var tpl = String(setting("outputNameTemplate", DEFAULT_OUTPUT_NAME_TEMPLATE) || "").trim();
+    if (!tpl) return true;
+    return tpl === DEFAULT_OUTPUT_NAME_TEMPLATE || tpl === "{name}_gmic";
+  }
+
+  /**
+   * Simple Apply path: Anthony saveBeside — same folder, default naming (`{source}_gmic.ext`).
+   * Anything else (other folder / custom template) uses importFiles (template + keywords + folder).
+   * Library stacking is independent of which path runs.
+   */
+  function preferSaveBesideSimple() {
+    if (!canSaveBesideApi()) return false;
+    if (String(setting("outputLocation", "same")) !== "same") return false;
+    if (!outputNameTemplateIsDefault()) return false;
+    return true;
+  }
+
+  async function frameToBlob(frame) {
+    if (!frame) throw new Error("No photo open in Develop (or capture failed)");
+    if (frame instanceof Blob) return frame;
+    if (typeof OffscreenCanvas !== "undefined" && frame.width) {
+      const canvas = new OffscreenCanvas(frame.width, frame.height);
+      canvas.getContext("2d").drawImage(frame, 0, 0);
+      return canvas.convertToBlob({ type: "image/png" });
+    }
+    if (frame.canvas) {
+      return new Promise(function (resolve, reject) {
+        frame.canvas.toBlob(function (b) { b ? resolve(b) : reject(new Error("toBlob failed")); }, "image/png");
+      });
+    }
+    throw new Error("Unsupported captureFrame result");
+  }
+
+  function withTimeout(promise, ms, label) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        reject(new Error((label || "Operation") + " timed out after " + Math.round(ms / 1000) + "s"));
+      }, ms);
+      promise.then(
+        function (v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+        function (e) { if (!done) { done = true; clearTimeout(timer); reject(e); } }
+      );
+    });
+  }
+
+  /** Current Develop params — required as 1st arg to api.develop.captureFrame. */
+  function getDevelopParams() {
+    try {
+      var store = (api.stores && (api.stores.useDevelopStore || api.stores.develop)) || null;
+      if (!store) return null;
+      var st = typeof store.getState === "function" ? store.getState() : store;
+      return (st && (st.previewParams || st.params)) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function captureAsBlob(edge) {
+    if (!(api.develop && api.develop.captureFrame)) throw new Error("Develop capture is not available");
+    var params = getDevelopParams();
+    if (!params) throw new Error("Open a photo in Develop first (no develop params)");
+    // Signature: captureFrame(developParams, options?) — NOT options alone.
+    var opts = { asShown: true };
+    if (edge > 0) opts.maxEdge = edge;
+    console.log("[gmic-studio] captureFrame… maxEdge=", opts.maxEdge || "full");
+    var frame = await withTimeout(
+      api.develop.captureFrame(params, opts),
+      45000,
+      "Develop capture"
+    );
+    console.log("[gmic-studio] captureFrame got", frame && (frame.width || frame.size || typeof frame));
+    return frameToBlob(frame);
+  }
+
+  /** True when the UI is in Develop (live edits). Otherwise treat as Library. */
+  function isDevelopModule() {
+    try {
+      var ui = (api.stores && (api.stores.useUIStore || api.stores.ui)) || null;
+      if (!ui) return false;
+      var st = typeof ui.getState === "function" ? ui.getState() : ui;
+      var mod = st && (st.activeModule || st.module || st.view);
+      return String(mod || "").toLowerCase() === "develop";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * Library selection OR Develop capture.
+   * - Library / not in Develop → selected / active catalogue photo via export
+   * - Develop with params → live capture (includes edits); fall back to selection
+   */
+  async function getInputBlob(edge, opts) {
+    opts = opts || {};
+    var ids = getSelectedPhotoIds();
+    var params = getDevelopParams();
+    var inDevelop = isDevelopModule();
+    var bitDepth = Number(opts.bitDepth) === 16 ? 16 : 8;
+
+    // Library view (or any non-Develop module): always use selection / active photo.
+    // Prefer renderPhotos (supports 16-bit PNG) over captureFrame for Apply.
+    if (!inDevelop && ids.length) {
+      console.log("[gmic-studio] input from Library selection", ids[0], "bitDepth=", bitDepth);
+      return blobForPhotoId(ids[0], edge, { bitDepth: bitDepth });
+    }
+
+    if (inDevelop && params) {
+      // Apply: use catalogue renderPhotos at 16-bit when possible (captureFrame is 8-bit).
+      if (bitDepth === 16 && ids.length) {
+        try {
+          return await blobForPhotoId(ids[0], edge, { bitDepth: 16 });
+        } catch (err) {
+          console.warn("[gmic-studio] 16-bit renderPhotos failed, captureFrame fallback", err && err.message);
+        }
+      }
+      try {
+        return await captureAsBlob(edge);
+      } catch (err) {
+        console.warn("[gmic-studio] develop capture failed, trying selection", err && err.message);
+        if (ids.length) return blobForPhotoId(ids[0], edge, { bitDepth: bitDepth });
+        throw err;
+      }
+    }
+
+    if (ids.length) {
+      console.log("[gmic-studio] input from selection", ids[0], "bitDepth=", bitDepth);
+      return blobForPhotoId(ids[0], edge, { bitDepth: bitDepth });
+    }
+
+    throw new Error("Select a photo in Library or open one in Develop");
+  }
+
+  // Safelight api.network.fetch only forwards string / Uint8Array bodies
+  // (FormData is dropped → bridge sees no Content-Type). Use JSON + base64.
+  async function blobToBase64(blob) {
+    var buf = new Uint8Array(await blob.arrayBuffer());
+    var chunk = 0x8000;
+    var parts = [];
+    for (var i = 0; i < buf.length; i += chunk) {
+      parts.push(String.fromCharCode.apply(null, buf.subarray(i, i + chunk)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  /**
+   * @returns {Promise<Blob|{ blobs: Blob[] }>} single blob, or multi when keepAll
+   */
+  async function processBlobWithCommand(inputBlob, filter, values, signal, inputBlob2, opts) {
+    opts = opts || {};
+    var args = buildArgs(filter, values);
+    var outCfg = outputConfig();
+    var bitDepth = Number(opts.bitDepth) === 16 ? 16 : 8;
+    var keepAll = !!opts.keepAll;
+    // 16-bit Apply cannot use JPEG; otherwise follow Output format setting.
+    var outputExt = bitDepth === 16 ? "png" : outCfg.ext;
+    var outputMime = bitDepth === 16 ? "image/png" : outCfg.mime;
+    var inputExt = "png";
+    try {
+      if (inputBlob.type && /jpe?g/i.test(inputBlob.type)) inputExt = "jpg";
+      else if (inputBlob.type && /png/i.test(inputBlob.type)) inputExt = "png";
+      else if (inputBlob.type && /tiff?/i.test(inputBlob.type)) inputExt = "tif";
+    } catch (e) {}
+    console.log(
+      "[gmic-studio] process →",
+      filter.command,
+      "in=",
+      inputBlob.size,
+      "bytes",
+      inputBlob2 ? "+in2=" + inputBlob2.size : "",
+      "· out=",
+      outputExt,
+      "bitDepth=",
+      bitDepth,
+      "keepAll=",
+      keepAll,
+      "q=",
+      outCfg.quality,
+      "· args=",
+      args
+    );
+    var body = {
+      imageBase64: await blobToBase64(inputBlob),
+      command: filter.command,
+      args: args,
+      inputExt: inputExt,
+      outputExt: outputExt,
+      outputQuality: outCfg.quality,
+      bitDepth: bitDepth,
+      keepAll: keepAll,
+    };
+    if (inputBlob2) body.image2Base64 = await blobToBase64(inputBlob2);
+    var payload = JSON.stringify(body);
+    console.log("[gmic-studio] process payload", payload.length, "chars");
+    const res = await bridgeFetch("/process", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      // G'MIC can be slow; Safelight's network helper defaults are short.
+      timeoutMs: 5 * 60 * 1000,
+      signal: signal,
+    });
+    var ct = (res.headers && res.headers.get && res.headers.get("content-type")) || "";
+    console.log("[gmic-studio] process ←", res.status, res.statusText, "ct=", ct);
+    if (!res.ok) throw await errorFrom(res);
+
+    // Multi-output: bridge returns JSON { images: [{ base64 }] }.
+    if (/application\/json/i.test(ct)) {
+      var multi = await res.json();
+      var list = (multi && multi.images) || [];
+      var mime = (multi && multi.mime) || outputMime;
+      var blobs = list.map(function (img) {
+        var bin = atob(img.base64);
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        return new Blob([arr], { type: mime });
+      });
+      if (!blobs.length) throw new Error("Bridge returned no images");
+      console.log("[gmic-studio] process multi", blobs.length, "images");
+      return { blobs: blobs };
+    }
+
+    var out = await res.blob();
+    if (!out.type || out.type === "application/octet-stream") {
+      out = new Blob([out], { type: outputMime });
+    }
+    console.log("[gmic-studio] process blob", out.size, "bytes · type=", out.type || "(none)");
+    if (!out.size) throw new Error("Bridge returned an empty image");
+    return out;
+  }
+
+  /** Catalog store used by Library / Print Mat (selectedIds is a Set). */
+  function getCatalogState() {
+    try {
+      var store =
+        (api.stores && (api.stores.useCatalogStore || api.stores.catalogStore || api.stores.catalog)) ||
+        null;
+      if (!store) return null;
+      return typeof store.getState === "function" ? store.getState() : store;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function idsFromSelected(selectedIds) {
+    if (!selectedIds) return [];
+    // Prefer forEach/size — Zustand/Immer proxies often fail `instanceof Set`.
+    if (typeof selectedIds.forEach === "function" && typeof selectedIds.size === "number") {
+      var fromSet = [];
+      selectedIds.forEach(function (id) { fromSet.push(String(id)); });
+      return fromSet;
+    }
+    if (Array.isArray(selectedIds)) {
+      return selectedIds.map(function (x) {
+        return String(x && (x.id != null ? x.id : x));
+      });
+    }
+    if (typeof selectedIds === "object" && typeof selectedIds[Symbol.iterator] === "function") {
+      return Array.from(selectedIds).map(function (x) {
+        return String(x && (x.id != null ? x.id : x));
+      });
+    }
+    // Plain map { id: true } / { id: photo }
+    if (typeof selectedIds === "object") {
+      return Object.keys(selectedIds).filter(function (k) {
+        return selectedIds[k] != null && selectedIds[k] !== false;
+      });
+    }
+    return [];
+  }
+
+  function getActivePhotoId() {
+    try {
+      var st = getCatalogState();
+      if (st && st.activePhotoId) return String(st.activePhotoId);
+      if (api.catalog && typeof api.catalog.getActiveId === "function") {
+        var a = api.catalog.getActiveId();
+        if (a) return String(a);
+      }
+      if (api.catalog && typeof api.catalog.getActivePhoto === "function") {
+        var p = api.catalog.getActivePhoto();
+        if (p && p.id) return String(p.id);
+      }
+    } catch (e) { /* ignore */ }
+    return "";
+  }
+
+  /**
+   * Selected Library photo ids (insertion order), ensuring the focused photo is included.
+   * Detached "Open as new window" can leave selectedIds thin — always merge activePhotoId.
+   */
+  function getSelectedPhotoIds() {
+    try {
+      var st = getCatalogState();
+      var ids = [];
+      if (st) ids = idsFromSelected(st.selectedIds);
+      if (!ids.length && api.catalog && typeof api.catalog.getSelectedIds === "function") {
+        ids = idsFromSelected(api.catalog.getSelectedIds());
+      }
+      if (!ids.length && api.catalog && typeof api.catalog.getSelection === "function") {
+        var sel = api.catalog.getSelection();
+        if (Array.isArray(sel) && sel.length) {
+          ids = sel.map(function (x) { return String(x.id || x); });
+        }
+      }
+      var active = (st && st.activePhotoId) ? String(st.activePhotoId) : getActivePhotoId();
+      if (active) {
+        if (!ids.length) return [active];
+        if (ids.indexOf(active) < 0) ids = [active].concat(ids);
+      }
+      return ids;
+    } catch (e) {
+      console.warn("[gmic-studio] getSelectedPhotoIds", e);
+    }
+    return [];
+  }
+
+  /** Resolve a photo object from the catalog store (needed by renderPhotos). */
+  function photoRecordForId(photoId) {
+    var want = String(photoId || "");
+    if (!want) return null;
+    var st = getCatalogState();
+    var lists = [];
+    if (st) {
+      if (Array.isArray(st.photos)) lists.push(st.photos);
+      if (Array.isArray(st.allPhotos)) lists.push(st.allPhotos);
+      if (Array.isArray(st.filteredPhotos)) lists.push(st.filteredPhotos);
+      if (Array.isArray(st.visiblePhotos)) lists.push(st.visiblePhotos);
+    }
+    for (var L = 0; L < lists.length; L++) {
+      var list = lists[L];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].id) === want) return list[i];
+      }
+    }
+    try {
+      if (api.catalog && typeof api.catalog.getPhoto === "function") {
+        var g = api.catalog.getPhoto(want);
+        if (g && (g.id || g.filename)) return g;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      if (api.catalog && typeof api.catalog.getPhotos === "function") {
+        var many = api.catalog.getPhotos([want]);
+        if (Array.isArray(many) && many[0]) return many[0];
+      }
+    } catch (e) { /* ignore */ }
+    // Last resort — some hosts accept a bare {id}.
+    return { id: want };
+  }
+
+  /**
+   * Obtain pixels for a catalogue photo id without requiring Develop.
+   * Uses export.renderPhotos like Print Mat (photo objects, not bare ids).
+   * @param {string} photoId
+   * @param {number} edge  long-edge cap (0 = full)
+   * @param {{ bitDepth?: 8|16 }} [opts]  16 → PNG 16-bit (Apply path; less banding)
+   */
+  async function blobForPhotoId(photoId, edge, opts) {
+    opts = opts || {};
+    var bitDepth = Number(opts.bitDepth) === 16 ? 16 : 8;
+    var label = photoLabelQuick(photoId);
+    var photo = photoRecordForId(photoId);
+    if (!photo) throw new Error("Photo not found: " + label);
+
+    var errors = [];
+
+    if (api.export && typeof api.export.renderPhotos === "function") {
+      try {
+        var renderOpts =
+          bitDepth === 16
+            ? { format: "image/png", pngBitDepth: 16, colorSpace: "srgb" }
+            : { format: "image/jpeg", quality: 1, colorSpace: "srgb" };
+        if (edge > 0) renderOpts.longEdge = edge;
+        console.log(
+          "[gmic-studio] renderPhotos",
+          photoId,
+          "edge=",
+          edge || "full",
+          "bitDepth=",
+          bitDepth,
+          "keys=",
+          Object.keys(photo || {})
+        );
+        var rendered = await api.export.renderPhotos([photo], renderOpts, null, { processors: false });
+        var item = Array.isArray(rendered) ? rendered[0] : rendered;
+        if (item && item.blob) return item.blob;
+        if (item instanceof Blob) return item;
+        if (item && item.file instanceof Blob) return item.file;
+        if (item && item.url) {
+          var res = await fetch(item.url);
+          return await res.blob();
+        }
+        errors.push("renderPhotos returned no image");
+      } catch (e) {
+        console.warn("[gmic-studio] export.renderPhotos failed for", photoId, e);
+        errors.push((e && e.message) || "renderPhotos failed");
+      }
+    } else {
+      errors.push("export.renderPhotos unavailable");
+    }
+
+    // Thumbnail fallback (lower quality, but unblocks Library preview / detached windows).
+    if (photo && photo.thumbnailUrl) {
+      try {
+        if (api.catalog && api.catalog.requestThumbnail) api.catalog.requestThumbnail(photoId);
+        var th = await fetch(photo.thumbnailUrl);
+        if (th.ok) return await th.blob();
+        errors.push("thumbnail HTTP " + th.status);
+      } catch (e) {
+        console.warn("[gmic-studio] thumbnail fetch failed", e);
+        errors.push((e && e.message) || "thumbnail failed");
+      }
+    }
+
+    // Avoid develop.openPhoto here — in a detached window it steals focus and is unreliable.
+    throw new Error("Cannot load “" + label + "”: " + (errors.join("; ") || "no source"));
+  }
+
+  function photoLabelQuick(id) {
+    if (!id) return "—";
+    try {
+      var p = photoRecordForId(id);
+      return (
+        (p && (p.filename || p.name || p.displayName || p.title)) ||
+        String(id).slice(0, 8) + "…"
+      );
+    } catch (e) {
+      return String(id).slice(0, 8) + "…";
+    }
+  }
+
+  /** Prefer Anthony-style saveBeside (3.2.6+) when available; else importFiles. */
+  function canSaveBesideApi() {
+    return !!(api.commands && typeof api.commands.saveBeside === "function");
+  }
+
+  function getCatalogStoreState() {
+    try {
+      var storeApi = api.stores && api.stores.useCatalogStore;
+      if (storeApi && typeof storeApi.getState === "function") return storeApi.getState();
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function listCatalogPhotos() {
+    var st = getCatalogStoreState() || getCatalogState();
+    var out = [];
+    var seen = Object.create(null);
+    function add(list) {
+      if (!Array.isArray(list)) return;
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        if (!p || p.id == null) continue;
+        var id = String(p.id);
+        if (seen[id]) continue;
+        seen[id] = true;
+        out.push(p);
+      }
+    }
+    if (st) {
+      add(st.photos);
+      add(st.allPhotos);
+      add(st.filteredPhotos);
+      add(st.visiblePhotos);
+    }
+    return out;
+  }
+
+  /**
+   * Library photo stack: put source + Apply results together (Safelight setStack).
+   * If the source is already stacked, new results join that stack.
+   * Cover = existing stack cover, else the source photo.
+   */
+  async function stackApplyResults(sourcePhotoId, newIds) {
+    if (setting("autoStackResults", true) === false) return { ok: false, reason: "disabled" };
+    var srcId = sourcePhotoId != null ? String(sourcePhotoId) : "";
+    var extras = (newIds || []).map(function (id) { return String(id); }).filter(Boolean);
+    if (!srcId || !extras.length) return { ok: false, reason: "missing-ids" };
+
+    var setStackFn =
+      (api.catalog && typeof api.catalog.setStack === "function" && api.catalog.setStack.bind(api.catalog)) ||
+      (api.library && typeof api.library.setStack === "function" && api.library.setStack.bind(api.library)) ||
+      null;
+    var store = getCatalogStoreState();
+    if (!setStackFn && store && typeof store.setStack === "function") {
+      setStackFn = store.setStack.bind(store);
+    }
+    if (!setStackFn) {
+      console.warn("[gmic-studio] setStack unavailable — cannot auto-stack");
+      return { ok: false, reason: "no-api" };
+    }
+
+    // Wait briefly so import/saveBeside rows are in the store.
+    await new Promise(function (r) { setTimeout(r, 80); });
+
+    var photos = listCatalogPhotos();
+    var byId = Object.create(null);
+    photos.forEach(function (p) { byId[String(p.id)] = p; });
+    var src = byId[srcId] || photoRecordForId(srcId);
+    if (!src) {
+      console.warn("[gmic-studio] stack: source not in catalogue yet", srcId);
+      return { ok: false, reason: "source-missing" };
+    }
+
+    var memberIds = [];
+    var seen = Object.create(null);
+    function pushId(id) {
+      var s = String(id);
+      if (!s || seen[s]) return;
+      // Only stack ids that exist in catalogue (setStack filters unknowns anyway).
+      if (!byId[s] && s !== srcId && extras.indexOf(s) < 0) return;
+      seen[s] = true;
+      memberIds.push(s);
+    }
+
+    if (src.stackId) {
+      photos.forEach(function (p) {
+        if (p && String(p.stackId) === String(src.stackId)) pushId(p.id);
+      });
+    } else {
+      pushId(srcId);
+    }
+    extras.forEach(pushId);
+
+    if (memberIds.length < 2) {
+      return { ok: false, reason: "need-two", ids: memberIds };
+    }
+
+    var cover = srcId;
+    if (src.stackId) {
+      var coverPhoto = photos.find(function (p) {
+        return p && String(p.stackId) === String(src.stackId) && p.stackCover;
+      });
+      if (coverPhoto && coverPhoto.id) cover = String(coverPhoto.id);
+    }
+
+    try {
+      await setStackFn(memberIds, { cover: cover });
+      console.log("[gmic-studio] stacked", memberIds.length, "photos · cover=", cover.slice(0, 8) + "…");
+      return { ok: true, ids: memberIds, cover: cover };
+    } catch (e) {
+      console.warn("[gmic-studio] setStack failed", e);
+      return { ok: false, reason: (e && e.message) || String(e) };
+    }
+  }
+
+  /**
+   * Focus a catalogue photo after Apply. Prefer the catalog store
+   * (same pattern as virtual-copies): selectAll + setActivePhoto.
+   * develop.openPhoto alone is unreliable from a detached Studio window.
+   */
+  async function openImportedPhoto(photoId) {
+    var id = photoId != null ? String(photoId) : "";
+    if (!id) return false;
+    console.log("[gmic-studio] openImportedPhoto →", id);
+    try {
+      // Brief yield so import/scan can finish indexing the new row.
+      await new Promise(function (r) { setTimeout(r, 50); });
+
+      var storeApi = api.stores && api.stores.useCatalogStore;
+      var store = storeApi && typeof storeApi.getState === "function" ? storeApi.getState() : null;
+      if (store) {
+        if (typeof store.selectAll === "function") {
+          store.selectAll([id]);
+        } else if (typeof storeApi.setState === "function") {
+          storeApi.setState({
+            selectedIds: new Set([id]),
+            activePhotoId: id,
+          });
+        } else if (typeof store.setActivePhoto === "function") {
+          store.setActivePhoto(id);
+        }
+        if (typeof store.setActivePhoto === "function") {
+          try { store.setActivePhoto(id); } catch (eAct) { /* ignore */ }
+        }
+      }
+
+      if (api.catalog && typeof api.catalog.selectPhotos === "function") {
+        try { api.catalog.selectPhotos([id]); } catch (eSel) { /* ignore */ }
+      }
+
+      if (api.navigation && typeof api.navigation.goTo === "function") {
+        try { await api.navigation.goTo("develop"); } catch (eNav) {
+          try { api.navigation.goTo("develop"); } catch (eNav2) { /* ignore */ }
+        }
+      }
+
+      if (api.develop && typeof api.develop.openPhoto === "function") {
+        try {
+          await api.develop.openPhoto(id);
+        } catch (eOpen) {
+          console.warn("[gmic-studio] develop.openPhoto failed (selection may still be set)", eOpen);
+        }
+      }
+
+      var active = getActivePhotoId();
+      console.log("[gmic-studio] openImportedPhoto done · active=", active || "(none)", active === id ? "✓" : "≠ target");
+      return active === id || true;
+    } catch (e) {
+      console.warn("[gmic-studio] open after import failed", e);
+      return false;
+    }
+  }
+
+  /** Basename match helpers for saveBeside / import results. */
+  function photoNameKey(photo) {
+    if (!photo) return "";
+    var raw =
+      photo.filename ||
+      photo.name ||
+      photo.displayName ||
+      photo.title ||
+      (typeof photo.relPath === "string" ? photo.relPath.replace(/^.*[/\\]/, "") : "") ||
+      "";
+    return String(raw).replace(/^.*[/\\]/, "").toLowerCase();
+  }
+
+  function findPhotoIdByFilename(nameOrPath) {
+    var want = String(nameOrPath || "").replace(/^.*[/\\]/, "").toLowerCase();
+    if (!want) return null;
+    var wantBase = stripExtension(want).toLowerCase();
+    var st = getCatalogState();
+    var lists = [];
+    if (st) {
+      if (Array.isArray(st.photos)) lists.push(st.photos);
+      if (Array.isArray(st.allPhotos)) lists.push(st.allPhotos);
+      if (Array.isArray(st.filteredPhotos)) lists.push(st.filteredPhotos);
+      if (Array.isArray(st.visiblePhotos)) lists.push(st.visiblePhotos);
+    }
+    try {
+      if (api.catalog && typeof api.catalog.getPhotos === "function") {
+        var all = api.catalog.getPhotos();
+        if (Array.isArray(all)) lists.push(all);
+      }
+    } catch (eAll) { /* ignore */ }
+
+    var exact = null;
+    var baseHit = null;
+    for (var L = 0; L < lists.length; L++) {
+      var list = lists[L];
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        if (!p || !p.id) continue;
+        var key = photoNameKey(p);
+        if (!key) continue;
+        if (key === want) {
+          exact = String(p.id);
+          break;
+        }
+        if (!baseHit && stripExtension(key) === wantBase) baseHit = String(p.id);
+      }
+      if (exact) break;
+    }
+    return exact || baseHit;
+  }
+
+  /**
+   * Normalise saveBeside return: string path/name, or { id, name, filename, … }.
+   */
+  function normalizeSaveBesideResult(saved, fallbackName) {
+    if (saved == null || saved === "") {
+      return { id: null, name: fallbackName || null };
+    }
+    if (typeof saved === "string") {
+      return { id: null, name: saved.replace(/^.*[/\\]/, "") };
+    }
+    if (typeof saved === "object") {
+      var id = saved.id != null ? String(saved.id) : null;
+      var name =
+        saved.filename ||
+        saved.name ||
+        saved.path ||
+        saved.fileName ||
+        fallbackName ||
+        null;
+      if (name) name = String(name).replace(/^.*[/\\]/, "");
+      return { id: id, name: name };
+    }
+    return { id: null, name: fallbackName || null };
+  }
+
+  /**
+   * Fallback when saveBeside returns no usable name: newest sibling in the same
+   * folder whose filename looks like a G'MIC output (contains "gmic").
+   */
+  function findRecentGmicSiblingId(sourcePhotoId, excludeIds) {
+    var src = sourcePhotoId ? photoRecordForId(sourcePhotoId) : null;
+    if (!src) return null;
+    var srcFolder = "";
+    if (typeof src.folder === "string") srcFolder = normalizeProjectFolder(src.folder);
+    else if (typeof src.relPath === "string" && src.relPath.indexOf("/") >= 0) {
+      srcFolder = normalizeProjectFolder(src.relPath.split("/").slice(0, -1).join("/"));
+    }
+    var skip = Object.create(null);
+    skip[String(src.id)] = true;
+    (excludeIds || []).forEach(function (id) { skip[String(id)] = true; });
+
+    var st = getCatalogState();
+    var lists = [];
+    if (st) {
+      if (Array.isArray(st.photos)) lists.push(st.photos);
+      if (Array.isArray(st.allPhotos)) lists.push(st.allPhotos);
+    }
+    var best = null;
+    var bestTs = -1;
+    for (var L = 0; L < lists.length; L++) {
+      var list = lists[L];
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i];
+        if (!p || !p.id || skip[String(p.id)]) continue;
+        var key = photoNameKey(p);
+        if (!/gmic/i.test(key)) continue;
+        var folder = "";
+        if (typeof p.folder === "string") folder = normalizeProjectFolder(p.folder);
+        else if (typeof p.relPath === "string" && p.relPath.indexOf("/") >= 0) {
+          folder = normalizeProjectFolder(p.relPath.split("/").slice(0, -1).join("/"));
+        }
+        if (folder !== srcFolder) continue;
+        var ts = Number(p.importedAt || p.addedAt || p.mtimeMs || p.modifiedAt || p.createdAt || 0);
+        if (!Number.isFinite(ts)) ts = 0;
+        if (ts >= bestTs) {
+          bestTs = ts;
+          best = String(p.id);
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Poll catalogue briefly — saveBeside may index after return. */
+  async function resolvePhotoIdAfterSave(hint, fallbackName, sourcePhotoId) {
+    if (hint && hint.id) return hint.id;
+    var names = [];
+    if (hint && hint.name) names.push(hint.name);
+    if (fallbackName) names.push(fallbackName);
+    var delays = [0, 120, 280, 500, 900];
+    for (var d = 0; d < delays.length; d++) {
+      if (delays[d]) await new Promise(function (r) { setTimeout(r, delays[d]); });
+      for (var n = 0; n < names.length; n++) {
+        var id = findPhotoIdByFilename(names[n]);
+        if (id) return id;
+      }
+      if (sourcePhotoId) {
+        var sib = findRecentGmicSiblingId(sourcePhotoId, hint && hint.id ? [hint.id] : []);
+        if (sib) return sib;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Import Apply outputs into the catalogue.
+   * @param {Array} blobsAndNames
+   * @param {boolean|object} openFirstOrOpts — true/false (legacy) or
+   *   { open?: boolean } — when open is false, never navigate to Library/Develop.
+   */
+  async function importResults(blobsAndNames, openFirstOrOpts) {
+    if (!blobsAndNames.length) return { imported: 0, ids: [] };
+    var openFirst =
+      typeof openFirstOrOpts === "object" && openFirstOrOpts
+        ? !!openFirstOrOpts.open
+        : !!openFirstOrOpts;
+
+    var outCfg = outputConfig();
+    var used = Object.create(null);
+
+    function fileMeta(pair, i) {
+      var sourceName = photoBaseName(pair.photoId);
+      var base = renderOutputBase({
+        name: sourceName,
+        filter: pair.filterName || pair.name || "gmic",
+        id: pair.photoId,
+        seq: pair.seq != null ? pair.seq : i + 1,
+      });
+      if (pair.part != null && pair.part > 1) base = base + "_" + pair.part;
+      var candidate = base;
+      var n = 2;
+      while (used[candidate.toLowerCase()]) {
+        candidate = base + "_" + n;
+        n += 1;
+      }
+      used[candidate.toLowerCase()] = true;
+      var ext = pair.ext || outCfg.ext;
+      var mime = pair.mime || outCfg.mime;
+      if (ext === "png") mime = "image/png";
+      var blob = pair.blob instanceof Blob ? pair.blob : new Blob([pair.blob], { type: mime });
+      if (!blob.type || blob.type === "application/octet-stream") {
+        blob = new Blob([blob], { type: mime });
+      }
+      return { name: candidate + "." + ext, data: blob, photoId: pair.photoId || null };
+    }
+
+    var files = blobsAndNames.map(fileMeta);
+
+    // Settings-driven path:
+    // - same folder + default template → saveBeside (Anthony `{source}_gmic.ext`, no rename)
+    // - other folder / custom template → importFiles (name + folder + keywords)
+    // Keywords + auto-stack run after either path.
+    if (preferSaveBesideSimple()) {
+      var savedNames = [];
+      var resolvedIds = [];
+      var failBeside = [];
+      for (var si = 0; si < files.length; si++) {
+        var f = files[si];
+        var srcPhoto = f.photoId ? photoRecordForId(f.photoId) : null;
+        if (!srcPhoto) {
+          failBeside.push({ name: f.name, error: "No source photo for saveBeside" });
+          continue;
+        }
+        try {
+          var reason = api.commands.canSaveBeside
+            ? await api.commands.canSaveBeside(srcPhoto)
+            : null;
+          if (reason) {
+            failBeside.push({ name: f.name, error: reason });
+            continue;
+          }
+          var saved = await api.commands.saveBeside(srcPhoto, f.data, "gmic", f.name.split(".").pop());
+          var hint = normalizeSaveBesideResult(saved, f.name);
+          savedNames.push(hint.name || f.name);
+          var newId = await resolvePhotoIdAfterSave(hint, f.name, f.photoId);
+          if (newId) resolvedIds.push(newId);
+          console.log("[gmic-studio] saveBeside item", hint, "→ id", newId || "(pending)");
+        } catch (e) {
+          failBeside.push({ name: f.name, error: (e && e.message) || String(e) });
+        }
+      }
+      console.log("[gmic-studio] saveBeside →", savedNames, "ids=", resolvedIds, failBeside);
+      if (!savedNames.length && failBeside.length) {
+        // Fall through to importFiles if every saveBeside failed.
+      } else if (savedNames.length) {
+        var srcForStack = files[0] && files[0].photoId;
+        if (resolvedIds.length) {
+          await applyImportKeywordsToPhotos(resolvedIds);
+        }
+        if (resolvedIds.length && srcForStack) {
+          await stackApplyResults(srcForStack, resolvedIds);
+        }
+        if (openFirst) {
+          var openId = resolvedIds[0] || null;
+          if (!openId) {
+            openId = await resolvePhotoIdAfterSave(
+              { name: savedNames[0] },
+              files[0] && files[0].name,
+              files[0] && files[0].photoId
+            );
+          }
+          if (openId) {
+            await openImportedPhoto(openId);
+            if (resolvedIds.indexOf(openId) < 0) resolvedIds.unshift(openId);
+          } else {
+            console.warn(
+              "[gmic-studio] saveBeside OK but catalogue id not found yet — stay on source. names=",
+              savedNames
+            );
+          }
+        }
+        return {
+          imported: savedNames.length,
+          ids: resolvedIds,
+          names: savedNames,
+          errors: failBeside,
+          via: "saveBeside",
+        };
+      }
+    }
+
+    if (api.library && api.library.importFiles) {
+      var folder = resolveImportFolder(blobsAndNames[0] && blobsAndNames[0].photoId);
+      var importOpts = {};
+      var kw = parseImportKeywords(setting("importKeywords", "gmic, gmic-studio"));
+      if (kw.length) importOpts.keywords = kw;
+      // Safelight: folder is a plain project-relative path ("" = root); creates missing segments.
+      if (folder != null) importOpts.folder = folder;
+      console.log(
+        "[gmic-studio] importFiles →",
+        folder === "" ? "(project root)" : folder || "(default)",
+        files.map(function (f) { return f.name + " (" + f.data.size + "b)"; })
+      );
+      var result = await api.library.importFiles(files, importOpts);
+      // API returns an array of { id, name } or { name, error } — not { photos: [...] }.
+      var rows = Array.isArray(result) ? result : [];
+      var ok = rows.filter(function (r) { return r && r.id && !r.error; });
+      var fail = rows.filter(function (r) { return r && r.error; });
+      var ids = ok.map(function (r) { return r.id; });
+      console.log("[gmic-studio] import result", rows);
+
+      if (!ids.length) {
+        var msg = fail.map(function (f) { return f.error; }).filter(Boolean).join("; ");
+        throw new Error(msg || "Import failed (no photo id returned)");
+      }
+
+      // Belt-and-suspenders: importFiles should already tag; re-apply if catalogue lagged.
+      await applyImportKeywordsToPhotos(ids);
+
+      var importSrcId = blobsAndNames[0] && blobsAndNames[0].photoId;
+      if (importSrcId && ids.length) {
+        await stackApplyResults(importSrcId, ids);
+      }
+
+      if (openFirst && ids[0]) {
+        var opened = await openImportedPhoto(ids[0]);
+        console.log("[gmic-studio] importFiles openFirst", ids[0], opened ? "ok" : "failed");
+      }
+      return { imported: ids.length, ids: ids, errors: fail, via: "importFiles" };
+    }
+
+    // Fallback: download each
+    files.forEach(function (file) {
+      var url = URL.createObjectURL(file.data);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    });
+    return { downloaded: files.length, ids: [] };
+  }
+
+  const ui = api.ui || {};
+  const Button = ui.Button || "button";
+  const TextInput = ui.TextInput || null;
+  const tokens = ui.tokens || {};
+  const Slider = api.components && api.components.Slider;
+
+  // Prefer host tokens when present; else CSS variables (follow active theme).
+  var T = {
+    text: tokens.textPrimary || "var(--color-text-primary)",
+    textSecondary: tokens.textSecondary || "var(--color-text-secondary)",
+    textMuted: tokens.textMuted || "var(--color-text-muted)",
+    surface0: tokens.surface0 || "var(--color-surface-0)",
+    surface1: tokens.surface1 || "var(--color-surface-1)",
+    surface2: tokens.surface2 || "var(--color-surface-2)",
+    surface3: tokens.surface3 || "var(--color-surface-3)",
+    border: tokens.border || "var(--color-border)",
+    accent: tokens.accent || "var(--color-accent)",
+    // Sliders use this fill — chips/selection should match it.
+    sliderFill: tokens.sliderFill || "var(--color-slider-fill)",
+    danger: tokens.danger || "var(--color-danger)",
+    white: tokens.white || "var(--color-white, #fff)",
+  };
+
+  var inputStyle = {
+    boxSizing: "border-box",
+    width: "calc(100% - 16px)",
+    margin: 8,
+    padding: "6px 10px",
+    borderRadius: 6,
+    border: "1px solid " + T.border,
+    background: T.surface1,
+    color: T.text,
+    appearance: "none",
+    WebkitAppearance: "none",
+    outline: "none",
+    font: "inherit",
+  };
+
+  // Kill native macOS/Windows button chrome so theme colors win.
+  var rawBtnReset = {
+    appearance: "none",
+    WebkitAppearance: "none",
+    font: "inherit",
+    lineHeight: 1.2,
+    cursor: "pointer",
+  };
+
+  function chipStyle(on) {
+    return Object.assign({}, rawBtnReset, {
+      fontSize: 11,
+      padding: "3px 10px",
+      borderRadius: 6,
+      border: "1px solid " + (on ? T.sliderFill : T.border),
+      background: on ? T.sliderFill : T.surface2,
+      color: on ? T.white : T.text,
+      fontWeight: on ? 700 : 500,
+    });
+  }
+
+  function UiButton(props) {
+    // Use host Button when available (theme-aware). Fall back to reset <button>.
+    if (ui.Button) {
+      return React.createElement(Button, props);
+    }
+    var style = Object.assign({}, rawBtnReset, {
+      padding: "6px 12px",
+      borderRadius: 6,
+      border: "1px solid " + T.border,
+      background: T.surface2,
+      color: T.text,
+    }, props.style || {});
+    return React.createElement(
+      "button",
+      {
+        type: "button",
+        onClick: props.onClick,
+        disabled: props.disabled,
+        title: props.title,
+        style: style,
+      },
+      props.children
+    );
+  }
+
+  function Labeled(label, child, opts) {
+    opts = opts || {};
+    return React.createElement(
+      "div",
+      {
+        style: Object.assign({
+          display: "flex",
+          flexDirection: "column",
+          gap: 4,
+        }, opts.style || {}),
+        onClick: opts.onClick,
+      },
+      React.createElement(
+        "label",
+        { style: { fontSize: 12, color: "var(--color-text-secondary)" } },
+        label
+      ),
+      child
+    );
+  }
+
+  function parsePointXY(value) {
+    var parts = String(value == null ? "50,50" : value).split(",");
+    var x = Number(parts[0]);
+    var y = Number(parts[1]);
+    if (!Number.isFinite(x)) x = 50;
+    if (!Number.isFinite(y)) y = 50;
+    return {
+      x: Math.max(0, Math.min(100, x)),
+      y: Math.max(0, Math.min(100, y)),
+    };
+  }
+
+  function formatPointXY(x, y) {
+    return (Math.round(x * 100) / 100) + "," + (Math.round(y * 100) / 100);
+  }
+
+  /** Client coords → image % using the rendered <img> box (includes CSS transform). */
+  function clientToImagePercent(clientX, clientY, imgEl) {
+    if (!imgEl) return null;
+    var r = imgEl.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return {
+      x: Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100)),
+      y: Math.max(0, Math.min(100, ((clientY - r.top) / r.height) * 100)),
+    };
+  }
+
+  /**
+   * G'MIC-Qt baked-in preview chrome — Studio has its own View/Grid/wipe.
+   * Still sent in buildArgs (defaults) so command arity never shifts.
+   */
+  function isHostPreviewChrome(param) {
+    if (!param) return false;
+    var key = String(param.key || "").toLowerCase();
+    var label = String(param.label || "").replace(/\s+/g, " ").trim();
+    var lab = label.toLowerCase();
+
+    // Exact / near-exact G'MIC-Qt preview controls (catalogue keys).
+    if (/^preview_type_\d+$/.test(key)) return true;
+    if (/^preview_split_\d+$/.test(key)) return true;
+    if (/^preview_shows_\d+$/.test(key)) return true;
+
+    if (/^preview type$/i.test(label)) return true;
+    if (/^preview split$/i.test(label)) return true;
+    if (/^preview shows$/i.test(label)) return true;
+    if (/^tiled preview$/i.test(label)) return true;
+    if (/^preview precision$/i.test(label)) return true;
+
+    // Notes that only describe G'MIC-Qt's host preview.
+    if (param.type === "note") {
+      if (/gmic'?s preview is inaccurate/i.test(label)) return true;
+      if (/do not rely too much on the preview/i.test(label)) return true;
+      if (/preview will not show the final result accurately/i.test(label)) return true;
+      if (/preview is fixed to lowest quality/i.test(label)) return true;
+      if (/^preview$/i.test(label) || /^preview setting$/i.test(label)) return true;
+      if (/apercu grille\s*\/\s*preview grid/i.test(lab)) return true;
+    }
+    return false;
+  }
+
+  function pointParamsOf(filter) {
+    return (filter && filter.params ? filter.params : []).filter(function (p) {
+      return p.type === "point" && !isHostPreviewChrome(p);
+    });
+  }
+
+  /**
+   * True when a choice value means “use another image from the stack”
+   * (G'MIC-Qt Other/Top/Bottom Layer modes). Generic for all such filters.
+   */
+  function labelWantsSecondImage(label) {
+    var s = String(label || "").trim();
+    if (!s) return false;
+    if (/other\s*layer/i.test(s)) return true;
+    if (/\((top|bottom)\s*layer\)/i.test(s)) return true; // e.g. User-Defined (Bottom Layer)
+    if (/^(top|bottom)\s*layer$/i.test(s)) return true;
+    if (/mask as bottom layer/i.test(s)) return true;
+    if (/opaque regions on top layer/i.test(s)) return true;
+    if (/custom \(top layer\)/i.test(s)) return true;
+    if (/custom layers/i.test(s)) return true;
+    return false;
+  }
+
+  /** True when the filter's current choices require a 2nd Library photo. */
+  function wantsSecondLayer(filter, values) {
+    var params = (filter && filter.params) || [];
+    for (var i = 0; i < params.length; i++) {
+      var p = params[i];
+      if (p.type !== "choice" || !p.choices || !p.choices.length) continue;
+      var idx = values && values[p.key] != null ? Number(values[p.key]) : Number(p.default);
+      if (!Number.isFinite(idx)) idx = 0;
+      if (labelWantsSecondImage(p.choices[idx])) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Photos to *apply* on. `backId` (Other Layer input) is never a target.
+   */
+  function applyTargetIds(selectedIds, backId) {
+    var ids = Array.isArray(selectedIds) ? selectedIds.slice() : [];
+    if (!backId) return ids;
+    var targets = ids.filter(function (id) { return id && id !== backId; });
+    return targets.length ? targets : ids.slice(0, 1);
+  }
+
+  function ParamControl(props) {
+    var param = props.param;
+    var value = props.value;
+    var onChange = props.onChange;
+    var id = "p-" + param.key;
+
+    if (param.type === "hidden") return null;
+    // Strip G'MIC-Qt Preview Type / Split / notes — Studio owns before/after View.
+    if (isHostPreviewChrome(param)) return null;
+
+    if (param.type === "separator") {
+      return React.createElement("hr", {
+        style: { border: "none", borderTop: "1px solid var(--color-border)", margin: "4px 0" },
+      });
+    }
+
+    if (param.type === "note") {
+      if (!param.label) return null;
+      // Strip GUI chrome like "Description:" / author HTML leftovers.
+      var noteText = String(param.label)
+        .replace(/^Description:\s*/i, "")
+        .replace(/^Author:\s*/i, "Author: ")
+        .trim();
+      if (!noteText) return null;
+      var isMeta = /^Author:/i.test(noteText) || /Latest Update/i.test(noteText);
+      return React.createElement("div", {
+        style: {
+          fontSize: isMeta ? 10 : 11,
+          color: "var(--color-text-muted)",
+          lineHeight: 1.35,
+          whiteSpace: "pre-wrap",
+          opacity: isMeta ? 0.75 : 1,
+        },
+      }, noteText);
+    }
+
+    if (param.type === "unsupported") {
+      return React.createElement("div", { style: { fontSize: 11, color: "var(--color-label-yellow)" } },
+        "Unsupported parameter: " + (param.label || "?"));
+    }
+
+    if (param.type === "bool") {
+      return React.createElement(
+        "label",
+        { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" } },
+        React.createElement("input", {
+          type: "checkbox",
+          checked: !!value,
+          onChange: function (e) { onChange(e.target.checked); },
+        }),
+        param.label
+      );
+    }
+
+    if (param.type === "choice" && param.choices) {
+      var choiceIdx = Number(value);
+      if (!Number.isFinite(choiceIdx)) choiceIdx = 0;
+      var choiceLabel = String(param.choices[choiceIdx] || "");
+      var layerChoice = labelWantsSecondImage(choiceLabel);
+      return Labeled(
+        param.label,
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: 6 } },
+          React.createElement(
+            "select",
+            {
+              value: String(value),
+              onChange: function (e) { onChange(Number(e.target.value)); },
+              style: inputStyle,
+            },
+            param.choices.map(function (c, i) {
+              return React.createElement("option", { key: i, value: i }, c);
+            })
+          ),
+          layerChoice
+            ? React.createElement(
+                "div",
+                {
+                  style: {
+                    fontSize: 11,
+                    color: "var(--color-label-yellow)",
+                    lineHeight: 1.35,
+                  },
+                },
+                "Needs a 2nd Library photo as the other layer (last selected). Apply only runs on the main photo(s)."
+              )
+            : null
+        )
+      );
+    }
+
+    if (param.type === "color") {
+      // value is "R,G,B" or "R,G,B,A" — keep channel count (= arity) stable for G'MIC.
+      // HTML color input is RGB-only; RGBA filters (Page Curl etc.) need a visible opacity control.
+      var colorNeed = param.arity > 0 ? param.arity : 3;
+      var parts = String(value || "0,0,0").split(",").map(function (n) {
+        return Math.max(0, Math.min(255, Math.round(Number(n) || 0)));
+      });
+      while (parts.length < colorNeed) parts.push(colorNeed === 4 && parts.length === 3 ? 255 : 0);
+      if (parts.length > colorNeed) parts = parts.slice(0, colorNeed);
+      var hex = "#" + parts.slice(0, 3).map(function (n) {
+        var h = n.toString(16);
+        return h.length === 1 ? "0" + h : h;
+      }).join("");
+      var hasAlpha = colorNeed >= 4;
+      var alpha = hasAlpha ? parts[3] : 255;
+      return Labeled(
+        param.label + (hasAlpha ? " + opacity" : ""),
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: 6 } },
+          React.createElement(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: 8 } },
+            React.createElement("input", {
+              type: "color",
+              value: hex,
+              onChange: function (e) {
+                var h = e.target.value.replace("#", "");
+                var rgb = [
+                  parseInt(h.slice(0, 2), 16),
+                  parseInt(h.slice(2, 4), 16),
+                  parseInt(h.slice(4, 6), 16),
+                ];
+                // Picking a color implies you want it visible — bump alpha 0 → 255.
+                var a = hasAlpha ? (parts[3] > 0 ? parts[3] : 255) : null;
+                var next = hasAlpha ? rgb.concat([a]) : rgb;
+                onChange(next.join(","));
+              },
+              style: {
+                width: 48,
+                height: 28,
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                opacity: hasAlpha ? Math.max(0.15, alpha / 255) : 1,
+              },
+            }),
+            hasAlpha
+              ? React.createElement(
+                  "span",
+                  {
+                    style: {
+                      fontSize: 11,
+                      color: "var(--color-text-muted)",
+                      fontVariantNumeric: "tabular-nums",
+                    },
+                  },
+                  Math.round((alpha / 255) * 100) + "% opaque"
+                )
+              : null
+          ),
+          hasAlpha
+            ? React.createElement("input", {
+                type: "range",
+                min: 0,
+                max: 255,
+                step: 1,
+                value: alpha,
+                onChange: function (e) {
+                  var next = parts.slice(0, 3).concat([Math.round(Number(e.target.value) || 0)]);
+                  onChange(next.join(","));
+                },
+                style: { width: "100%" },
+                title: "Opacity (0 = transparent, 255 = opaque)",
+              })
+            : null
+        )
+      );
+    }
+
+    if (param.type === "point") {
+      var xy = parsePointXY(value);
+      var active = !!props.active;
+      function setXY(i, v) {
+        var next = [xy.x, xy.y];
+        next[i] = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+        onChange(formatPointXY(next[0], next[1]));
+      }
+      return Labeled(
+        (active ? "● " : "○ ") + param.label + " (x, y %)",
+        React.createElement(
+          "div",
+          { style: { display: "flex", gap: 6, alignItems: "center" } },
+          [0, 1].map(function (i) {
+            return React.createElement("input", {
+              key: i,
+              type: "number",
+              step: 0.1,
+              min: 0,
+              max: 100,
+              value: i === 0 ? xy.x : xy.y,
+              onChange: function (e) { setXY(i, Number(e.target.value)); },
+              onFocus: function () { if (props.onActivate) props.onActivate(); },
+              style: Object.assign({}, inputStyle, {
+                width: 70,
+                borderColor: active ? "var(--color-accent)" : undefined,
+              }),
+            });
+          }),
+          React.createElement(
+            "span",
+            {
+              style: {
+                fontSize: 10,
+                color: "var(--color-text-muted)",
+                whiteSpace: "nowrap",
+              },
+            },
+            "drag marker"
+          )
+        ),
+        {
+          style: active
+            ? {
+                padding: "6px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--color-accent)",
+                background: "var(--color-surface-2)",
+              }
+            : {
+                padding: "6px 8px",
+                borderRadius: 6,
+                border: "1px solid transparent",
+                cursor: "pointer",
+              },
+          onClick: function () { if (props.onActivate) props.onActivate(); },
+        }
+      );
+    }
+
+    if (param.type === "text") {
+      return Labeled(param.label, React.createElement("input", {
+        type: "text",
+        value: value == null ? "" : String(value),
+        onChange: function (e) { onChange(e.target.value); },
+        style: inputStyle,
+      }));
+    }
+
+    var min = param.min != null ? param.min : 0;
+    var max = param.max != null ? param.max : 100;
+    var step = param.step != null ? param.step : (param.type === "int" ? 1 : 0.1);
+
+    if (Slider) {
+      return React.createElement(Slider, {
+        label: param.label,
+        value: Number(value),
+        min: min,
+        max: max,
+        step: step,
+        onChange: function (v) { onChange(param.type === "int" ? Math.round(v) : v); },
+      });
+    }
+
+    return React.createElement(
+      "div",
+      { style: { display: "flex", flexDirection: "column", gap: 4 } },
+      React.createElement(
+        "div",
+        { style: { display: "flex", justifyContent: "space-between", fontSize: 12 } },
+        React.createElement("label", { htmlFor: id }, param.label),
+        React.createElement("span", { style: { opacity: 0.7, fontVariantNumeric: "tabular-nums" } }, value)
+      ),
+      React.createElement("input", {
+        id: id,
+        type: "range",
+        min: min,
+        max: max,
+        step: step,
+        value: Number(value),
+        onChange: function (e) {
+          var n = Number(e.target.value);
+          onChange(param.type === "int" ? Math.round(n) : n);
+        },
+        style: { width: "100%" },
+      })
+    );
+  }
+
+  function defaultsFor(filter) {
+    var d = {};
+    ((filter && filter.params) || []).forEach(function (p) { d[p.key] = p.default; });
+    return d;
+  }
+
+  function developPhotoId() {
+    try {
+      var store = api.stores && api.stores.useDevelopStore;
+      if (!store || typeof store.getState !== "function") return "";
+      var st = store.getState();
+      return st && st.photoId ? String(st.photoId) : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /** Develop photo when one is open; otherwise the Library photo Studio is working on. */
+  function targetPhotoId() {
+    return developPhotoId() || getActivePhotoId() || (getSelectedPhotoIds()[0] || "");
+  }
+
+  function bytesToB64(bytes) {
+    var chunk = 0x8000;
+    var parts = [];
+    for (var i = 0; i < bytes.length; i += chunk) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  function b64ToBlob(b64, type) {
+    var bin = atob(String(b64 || "").replace(/\s/g, ""));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: type || "image/png" });
+  }
+
+  /** Image Layers stores 8-bit PNG. Cap the long edge so the shared variable stays small. */
+  async function blobToPngBase64(blob) {
+    var bmp = await createImageBitmap(blob);
+    var w = bmp.width;
+    var h = bmp.height;
+    var longEdge = Math.max(w, h);
+    if (longEdge > LAYER_LONG_EDGE) {
+      var scale = LAYER_LONG_EDGE / longEdge;
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+    }
+    var canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+    if (typeof bmp.close === "function") bmp.close();
+    var pngBlob = await new Promise(function (resolve, reject) {
+      canvas.toBlob(function (b) {
+        if (b) resolve(b);
+        else reject(new Error("Could not encode a PNG for Image Layers"));
+      }, "image/png");
+    });
+    return bytesToB64(new Uint8Array(await pngBlob.arrayBuffer()));
+  }
+
+  function pushLayerInbox(item) {
+    if (!api.variables || typeof api.variables.set !== "function") {
+      throw new Error("Shared variables need Safelight 3.0.1+.");
+    }
+    if (typeof api.variables.update === "function") {
+      api.variables.update(LAYERS_INBOX, function (cur) {
+        var list = Array.isArray(cur) ? cur.slice() : [];
+        list.push(item);
+        return list;
+      });
+      return;
+    }
+    api.variables.set(LAYERS_INBOX, [item]);
+  }
+
+  if (api.variables && typeof api.variables.register === "function") {
+    api.variables.register(LAYERS_INBOX, {
+      initial: [],
+      description: "Queue of PNG layers G'MIC Studio sends to Image Layers.",
+    });
+    api.variables.register(LAYERS_OFFER, {
+      initial: null,
+      description: "Layer or current look Image Layers offers to G'MIC Studio.",
+    });
+    api.variables.register(LAYERS_ALIVE, {
+      initial: false,
+      description: "True while the Image Layers extension is active.",
+    });
+  }
+
+  function variableValue(snap) {
+    if (snap && Object.prototype.hasOwnProperty.call(snap, "value")) return snap.value;
+    return snap;
+  }
+
+  function imageLayersActive() {
+    try {
+      if (!api.variables || typeof api.variables.get !== "function") return false;
+      return variableValue(api.variables.get(LAYERS_ALIVE)) === true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function GmicStudioView() {
+    const [bridge, setBridge] = useState({ status: "checking", message: "…" });
+    const [filters, setFilters] = useState([]);
+    const [category, setCategory] = useState(function () {
+      try { return loadFilterMemory().lastCategory || FAVORITES_CAT; } catch (e) { return FAVORITES_CAT; }
+    });
+    const [search, setSearch] = useState("");
+    const [selectedId, setSelectedId] = useState(function () {
+      try { return loadFilterMemory().lastFilterId || null; } catch (e) { return null; }
+    });
+    const [favoriteIds, setFavoriteIds] = useState(function () { return loadFavorites(); });
+    const [newFilterIds, setNewFilterIds] = useState(function () { return loadNewFilterIds(); });
+    const filterListRef = useRef(null);
+    const scriptFileRef = useRef(null);
+    // null until hydrated from memory — prevents saving {} over real params on remount.
+    const [values, setValues] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [sourceUrl, setSourceUrl] = useState(null);
+    const [filterUrl, setFilterUrl] = useState(null);
+    const [previewKind, setPreviewKind] = useState("none"); // none | source | filter
+    const [previewMode, setPreviewMode] = useState(function () { return loadPreviewMode(); });
+    const [splitPos, setSplitPos] = useState(50); // before/after wipe % (G'MIC-Qt slider)
+    const [previewZoom, setPreviewZoom] = useState(1); // 1 = fit-to-stage; >1 zooms in
+    const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 });
+    const [activePointKey, setActivePointKey] = useState(null);
+    const [stageSize, setStageSize] = useState({ w: 640, h: 480 });
+    const [fitBox, setFitBox] = useState({ w: 0, h: 0 }); // display size at zoom=1
+    const [gridOn, setGridOn] = useState(function () { return loadGridPrefs().on; });
+    const [gridSizePx, setGridSizePx] = useState(function () { return loadGridPrefs().sizePx; });
+    const [status, setStatus] = useState("");
+    const [selCount, setSelCount] = useState(0);
+    const [labOpen, setLabOpen] = useState(false);
+    const [labResults, setLabResults] = useState([]); // { label, values, url }
+    const [labVaryOn, setLabVaryOn] = useState(null); // { [key]: bool } or null → adapter defaults
+    const [labProgress, setLabProgress] = useState("");
+    const [layerFrontId, setLayerFrontId] = useState(function () { return loadLayerPrefs().front; });
+    const [layerBackId, setLayerBackId] = useState(function () { return loadLayerPrefs().back; });
+    const [layerSwap, setLayerSwap] = useState(false);
+    const [filterStack, setFilterStack] = useState(function () { return loadFilterStack(); });
+    const [stackEditSlotId, setStackEditSlotId] = useState(null);
+    const [stackTemplates, setStackTemplates] = useState(function () { return loadStackTemplates(); });
+    const [templateName, setTemplateName] = useState("");
+    const [layerOffer, setLayerOffer] = useState(null);
+    const [layersPresent, setLayersPresent] = useState(imageLayersActive);
+    useEffect(function () {
+      if (!api.variables || typeof api.variables.subscribe !== "function") return undefined;
+      var offOffer = api.variables.subscribe(LAYERS_OFFER, function (snap) {
+        var value = variableValue(snap);
+        setLayerOffer(value && typeof value === "object" ? value : null);
+      });
+      var offAlive = api.variables.subscribe(LAYERS_ALIVE, function (snap) {
+        setLayersPresent(variableValue(snap) === true);
+      });
+      return function () {
+        if (typeof offOffer === "function") offOffer();
+        if (typeof offAlive === "function") offAlive();
+      };
+    }, []);
+    const filterStackRef = useRef(filterStack);
+    const layerSelKeyRef = useRef("");
+    const abortRef = useRef(null);
+    const sourceUrlRef = useRef(null);
+    const filterUrlRef = useRef(null);
+    const previewImgRef = useRef(null);
+    const previewStageRef = useRef(null);
+    const previewKindRef = useRef("none");
+    const previewGenRef = useRef(0);
+    const previewDragRef = useRef(null); // { kind:'pan'|'point', ... }
+    const lastSourceIdRef = useRef("");
+    const busyRef = useRef(false);
+    const selectedRef = useRef(null);
+    const valuesRef = useRef({});
+    const autoTimerRef = useRef(null);
+    const skipAutoOnceRef = useRef(false);
+    const imgNatRef = useRef({ w: 0, h: 0 });
+
+    // Active display URL: filter result when available & selected, else source.
+    const previewUrl =
+      previewKind === "filter" && filterUrl ? filterUrl : sourceUrl || filterUrl;
+    const canCompare = !!(sourceUrl && filterUrl);
+
+    function measureStage() {
+      var el = previewStageRef.current;
+      if (!el) return { w: Math.max(1, stageSize.w), h: Math.max(1, stageSize.h) };
+      return { w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight) };
+    }
+
+    function applyFitLayout(natW, natH, stage) {
+      var st = stage || measureStage();
+      setStageSize(st);
+      if (!(natW > 0) || !(natH > 0)) return;
+      imgNatRef.current = { w: natW, h: natH };
+      setFitBox(computeFitSize(natW, natH, st.w, st.h));
+    }
+
+    function resetPreviewView() {
+      var img = previewImgRef.current;
+      var nw = (img && img.naturalWidth) || imgNatRef.current.w;
+      var nh = (img && img.naturalHeight) || imgNatRef.current.h;
+      applyFitLayout(nw, nh, measureStage());
+      setPreviewZoom(1);
+      setPreviewPan({ x: 0, y: 0 });
+    }
+
+    function setZoomLevel(z) {
+      var next = Math.max(1, Math.min(8, Math.round(Number(z) * 100) / 100));
+      setPreviewZoom(next);
+      if (next <= 1) setPreviewPan({ x: 0, y: 0 });
+    }
+
+    function bumpZoom(factor, pivot) {
+      setPreviewZoom(function (z) {
+        var next = Math.max(1, Math.min(8, Math.round(z * factor * 100) / 100));
+        if (next <= 1) setPreviewPan({ x: 0, y: 0 });
+        return next;
+      });
+      void pivot;
+    }
+
+    function setGridEnabled(on) {
+      setGridOn(!!on);
+      saveGridPrefs({ on: !!on, sizePx: gridSizePx });
+    }
+
+    function setGridSize(px) {
+      var next = Math.max(GRID_PX_MIN, Math.min(GRID_PX_MAX, Math.round(Number(px) || GRID_PX_DEFAULT)));
+      setGridSizePx(next);
+      saveGridPrefs({ on: gridOn, sizePx: next });
+    }
+
+    function stopChromeEvent(e) {
+      e.stopPropagation();
+    }
+
+    const selected = useMemo(function () {
+      return filters.find(function (f) { return f.id === selectedId; }) || null;
+    }, [filters, selectedId]);
+
+    const labAdapter = useMemo(function () {
+      return adapterForFilter(selected);
+    }, [selected]);
+
+    const pointParams = useMemo(function () {
+      return pointParamsOf(selected);
+    }, [selected]);
+
+    selectedRef.current = selected;
+    valuesRef.current = values || {};
+    busyRef.current = busy;
+    previewKindRef.current = previewKind;
+    filterStackRef.current = filterStack;
+
+    useEffect(function () {
+      saveFilterStack(filterStack);
+    }, [filterStack]);
+
+    // Keep the active stack slot's param values in sync while editing that slot.
+    // Never rewrite filter identity here — picking another filter clears stackEditSlotId.
+    useEffect(function () {
+      if (!stackEditSlotId || values == null) return;
+      var snap = JSON.stringify(values);
+      setFilterStack(function (prev) {
+        var changed = false;
+        var next = prev.map(function (step) {
+          if (!step || step.slotId !== stackEditSlotId) return step;
+          // Guard: only sync when the catalogue selection still matches this slot.
+          if (selectedId && step.filterId && step.filterId !== selectedId) return step;
+          if (JSON.stringify(step.values || {}) === snap) return step;
+          changed = true;
+          return Object.assign({}, step, { values: cloneValues(values) });
+        });
+        return changed ? next : prev;
+      });
+    }, [values, stackEditSlotId, selectedId]);
+
+    // Reset Lab vary toggles when switching to another Lab-capable filter.
+    useEffect(function () {
+      setLabVaryOn(null);
+      setLabResults(function (prev) {
+        prev.forEach(function (r) {
+          if (r && r.url) try { URL.revokeObjectURL(r.url); } catch (e) { /* ignore */ }
+        });
+        return [];
+      });
+      setLabProgress("");
+    }, [selected && selected.id]);
+
+    const favoriteSet = useMemo(function () {
+      var s = Object.create(null);
+      favoriteIds.forEach(function (id) { s[id] = true; });
+      return s;
+    }, [favoriteIds]);
+
+    const newFilterSet = useMemo(function () {
+      var s = Object.create(null);
+      newFilterIds.forEach(function (id) { s[id] = true; });
+      return s;
+    }, [newFilterIds]);
+
+    const categories = useMemo(function () {
+      const set = new Set(filters.map(function (f) { return f.category || "Other"; }));
+      // Favorites + New first, then All, then A–Z categories.
+      return [FAVORITES_CAT, NEW_CAT, "All"].concat(Array.from(set).sort());
+    }, [filters]);
+
+    const visible = useMemo(function () {
+      var list;
+      var byId = Object.create(null);
+      filters.forEach(function (f) { byId[f.id] = f; });
+      if (category === FAVORITES_CAT) {
+        list = favoriteIds.map(function (id) { return byId[id]; }).filter(Boolean);
+      } else if (category === NEW_CAT) {
+        list = newFilterIds.map(function (id) { return byId[id]; }).filter(Boolean);
+      } else {
+        list = filters;
+        if (category !== "All") list = list.filter(function (f) { return f.category === category; });
+      }
+      if (search.trim()) {
+        var q = search.trim().toLowerCase();
+        list = list.filter(function (f) {
+          return f.name.toLowerCase().indexOf(q) >= 0 ||
+            f.id.toLowerCase().indexOf(q) >= 0 ||
+            (f.command || "").toLowerCase().indexOf(q) >= 0;
+        });
+      }
+      return list;
+    }, [filters, category, search, favoriteIds, newFilterIds]);
+
+    function toggleFavorite(filterId, e) {
+      if (e) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+      if (!filterId) return;
+      setFavoriteIds(function (prev) {
+        var next;
+        if (prev.indexOf(filterId) >= 0) {
+          next = prev.filter(function (id) { return id !== filterId; });
+        } else {
+          next = [filterId].concat(prev);
+        }
+        saveFavorites(next);
+        return next;
+      });
+    }
+
+    function revokeUrl(ref, setter) {
+      if (ref.current) {
+        try { URL.revokeObjectURL(ref.current); } catch (e) { /* ignore */ }
+        ref.current = null;
+      }
+      setter(null);
+    }
+
+    function setLayerUrl(which, blob) {
+      var ref = which === "source" ? sourceUrlRef : filterUrlRef;
+      var setter = which === "source" ? setSourceUrl : setFilterUrl;
+      if (ref.current) {
+        try { URL.revokeObjectURL(ref.current); } catch (e) { /* ignore */ }
+      }
+      var url = blob ? URL.createObjectURL(blob) : null;
+      ref.current = url;
+      setter(url);
+      return url;
+    }
+
+    function showPreview(blob, kind, opts) {
+      opts = opts || {};
+      var k = kind || (blob ? "filter" : "none");
+      if (k === "none" || !blob) {
+        revokeUrl(sourceUrlRef, setSourceUrl);
+        revokeUrl(filterUrlRef, setFilterUrl);
+        setPreviewKind("none");
+        previewKindRef.current = "none";
+        if (opts.resetView) resetPreviewView();
+        return;
+      }
+      if (k === "source") {
+        setLayerUrl("source", blob);
+        // New photo → drop old filter result so compare modes don't mix shots.
+        if (opts.resetView) revokeUrl(filterUrlRef, setFilterUrl);
+        // Keep showing filter if one is on screen and this is a background refresh.
+        if (opts.resetView || previewKindRef.current !== "filter" || !filterUrlRef.current) {
+          setPreviewKind("source");
+          previewKindRef.current = "source";
+        }
+      } else {
+        setLayerUrl("filter", blob);
+        setPreviewKind("filter");
+        previewKindRef.current = "filter";
+      }
+      // Don't reset zoom on every filter preview refresh — breaks point dragging.
+      if (opts.resetView) resetPreviewView();
+    }
+
+    function setPreviewModeId(id) {
+      var next = PREVIEW_MODES.some(function (m) { return m.id === id; }) ? id : "full";
+      setPreviewMode(next);
+      savePreviewMode(next);
+    }
+
+    async function loadSourcePreview() {
+      if (busyRef.current) return;
+      var ids = getSelectedPhotoIds();
+      var photoId = ids[0] || "";
+      if (!photoId) {
+        lastSourceIdRef.current = "";
+        if (previewKindRef.current === "source" || previewKindRef.current === "none") {
+          showPreview(null, "none");
+          setStatus("Select a photo in Library (or open one in Develop)");
+        }
+        return;
+      }
+      lastSourceIdRef.current = photoId;
+      var gen = ++previewGenRef.current;
+      try {
+        var photo = photoRecordForId(photoId);
+        var blob = null;
+        // Fast path: thumbnail so the chosen photo is visible immediately.
+        if (photo && photo.thumbnailUrl) {
+          try {
+            if (api.catalog && api.catalog.requestThumbnail) api.catalog.requestThumbnail(photoId);
+            var th = await fetch(photo.thumbnailUrl);
+            if (th.ok) blob = await th.blob();
+          } catch (e) {}
+        }
+        if (!blob) {
+          var edge = maxEdge("preview") || 1024;
+          blob = await blobForPhotoId(photoId, edge);
+        }
+        if (gen !== previewGenRef.current) return;
+        // Don't overwrite a fresher filter preview.
+        if (previewKindRef.current === "filter" && busyRef.current) return;
+        showPreview(blob, "source", { resetView: true });
+        var label =
+          (photo && (photo.filename || photo.name || photo.displayName)) ||
+          String(photoId).slice(0, 10);
+        setStatus("Selected photo · " + label);
+      } catch (err) {
+        if (gen !== previewGenRef.current) return;
+        console.warn("[gmic-studio] loadSourcePreview", err);
+        setStatus("Could not load selected photo: " + (err && err.message ? err.message : err));
+      }
+    }
+
+    async function connect(force) {
+      setBridge({ status: "checking", message: force ? "Reloading catalogue… (can take 1–2 min)" : "Connecting…" });
+      var h = await checkBridge();
+      if (!h.ok) {
+        setBridge({ status: "error", message: "Bridge offline · " + (h.error || "") });
+        return;
+      }
+      if (!h.authorized) {
+        setBridge({ status: "error", message: "Bridge token missing/wrong → copy it from the bridge terminal into Settings" });
+        return;
+      }
+      var base = h.gmic && h.gmic.available ? "Bridge ready · gmic available" : "Bridge ready · gmic missing on PATH";
+      setBridge({ status: h.gmic && h.gmic.available ? "ok" : "warn", message: base + " · loading filters…" });
+
+      var cat = await loadFilters(force);
+      setFilters(cat.filters);
+      var markedNew = noteCatalogueFilters(cat.filters || []);
+      setNewFilterIds(markedNew);
+      if (cat.filters.length) {
+        var mem = loadFilterMemory();
+        var keep =
+          (mem.lastFilterId && cat.filters.find(function (f) { return f.id === mem.lastFilterId; })) ||
+          (selectedId && cat.filters.find(function (f) { return f.id === selectedId; })) ||
+          cat.filters[0];
+        skipAutoOnceRef.current = true; // restore shouldn't instantly fire a long G'MIC job
+        // Restore category so the last filter is visible in the list.
+        var catName = mem.lastCategory || FAVORITES_CAT;
+        if (force && markedNew.length) {
+          catName = NEW_CAT;
+        } else if (catName === NEW_CAT && !markedNew.length) {
+          catName = FAVORITES_CAT;
+        } else if (catName !== "All" && catName !== FAVORITES_CAT && catName !== NEW_CAT) {
+          var hasCat = cat.filters.some(function (f) { return f.category === catName; });
+          if (!hasCat) catName = keep.category || "All";
+        }
+        setCategory(catName);
+        setSelectedId(keep.id);
+        setValues(valuesFor(keep));
+        saveFilterMemory(keep.id, valuesFor(keep), catName);
+      }
+      if (cat.source === "error") {
+        setBridge({ status: "error", message: base + " · filters failed: " + cat.warning });
+      } else {
+        var srcLabel =
+          cat.source === "builtin" ? "built-in set"
+          : cat.source === "update-file" ? "update file"
+          : cat.source === "cache" ? "cached catalogue"
+          : "live catalogue";
+        var customN = (cat.userScripts && cat.userScripts.count) || 0;
+        setBridge({
+          status: cat.source === "builtin" ? "warn" : "ok",
+          message:
+            base +
+            " · " +
+            cat.count +
+            " filters (" +
+            srcLabel +
+            ")" +
+            (customN ? " · " + customN + " custom" : "") +
+            (markedNew.length ? " · " + markedNew.length + " new" : ""),
+        });
+        if (cat.warning) console.warn("[gmic-studio]", cat.warning);
+      }
+    }
+
+    useEffect(function () {
+      connect(false);
+      loadSourcePreview();
+      return function () {
+        if (abortRef.current) abortRef.current.abort();
+        if (autoTimerRef.current) clearTimeout(autoTimerRef.current);
+        if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
+        if (filterUrlRef.current) URL.revokeObjectURL(filterUrlRef.current);
+        // Flush params on leave so remount doesn't restore a stale empty save.
+        try {
+          var id = selectedRef.current && selectedRef.current.id;
+          var vals = valuesRef.current;
+          if (id && vals && Object.keys(vals).length) {
+            saveFilterMemory(id, vals, category);
+          }
+          saveLayerPrefs(layerFrontId, layerBackId);
+        } catch (e) { /* ignore */ }
+      };
+    }, []);
+
+    // Restore remembered params when switching filters (do not wipe the source preview).
+    useEffect(function () {
+      if (!selected) return;
+      skipAutoOnceRef.current = true;
+      setValues(valuesFor(selected));
+      var pts = pointParamsOf(selected);
+      setActivePointKey(pts.length ? pts[0].key : null);
+      resetPreviewView();
+    }, [selectedId]);
+
+    // Keep fit size in sync with split-screen / window resizes.
+    useEffect(function () {
+      var el = previewStageRef.current;
+      if (!el) return;
+      function read() {
+        var st = { w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight) };
+        setStageSize(st);
+        var nat = imgNatRef.current;
+        if (nat.w > 0 && nat.h > 0) {
+          setFitBox(computeFitSize(nat.w, nat.h, st.w, st.h));
+        }
+      }
+      read();
+      if (typeof ResizeObserver !== "function") return undefined;
+      var ro = new ResizeObserver(read);
+      ro.observe(el);
+      return function () { ro.disconnect(); };
+    }, [previewUrl]);
+
+    // Persist filter + slider values + category (skip until hydrated — avoids wiping memory).
+    useEffect(function () {
+      if (!selectedId || values == null) return;
+      saveFilterMemory(selectedId, values, category);
+    }, [selectedId, values, category]);
+
+    // Persist Other-Layer front/back across module leave/return.
+    useEffect(function () {
+      saveLayerPrefs(layerFrontId, layerBackId);
+    }, [layerFrontId, layerBackId]);
+
+    // Scroll the restored/selected filter into view.
+    useEffect(function () {
+      if (!selectedId || !filterListRef.current) return;
+      var nodes = filterListRef.current.querySelectorAll("[data-filter-id]");
+      var el = null;
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute("data-filter-id") === selectedId) {
+          el = nodes[i];
+          break;
+        }
+      }
+      if (el && typeof el.scrollIntoView === "function") {
+        try { el.scrollIntoView({ block: "nearest" }); } catch (e2) { el.scrollIntoView(); }
+      }
+    }, [selectedId, filters, category]);
+
+    async function importScriptFile(file) {
+      if (!file) return;
+      var name = file.name || "custom.gmic";
+      if (!/\.gmic$/i.test(name)) {
+        setStatus("Only .gmic files can be imported");
+        return;
+      }
+      setBusy(true);
+      setStatus("Importing script…");
+      try {
+        var text = await file.text();
+        var res = await bridgeFetch("/scripts/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: name.replace(/^.*[/\\]/, ""), content: text }),
+          timeoutMs: 120000,
+        });
+        if (!res.ok) throw await errorFrom(res);
+        var body = await res.json();
+        setStatus("Imported " + (body.name || name) + " · reloading filters…");
+        await connect(true);
+        setCategory("Custom");
+        setStatus("Imported " + (body.name || name) + " · open category Custom");
+      } catch (err) {
+        console.error("[gmic-studio] import script", err);
+        setStatus("Script import failed: " + (err && err.message ? err.message : err));
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    /**
+     * Front/back for G'MIC "Other Layer".
+     * Source of truth: Library selection (1st + last). If the detached window
+     * loses multi-select, fall back to the last remembered pair.
+     */
+    function resolveLayerIds() {
+      var ids = getSelectedPhotoIds();
+      var active = getActivePhotoId();
+      var front = "";
+      var back = "";
+      var source = "none";
+
+      if (ids.length >= 2) {
+        front = ids[0];
+        back = ids[ids.length - 1];
+        if (back === front) {
+          for (var i = 1; i < ids.length; i++) {
+            if (ids[i] !== front) { back = ids[i]; break; }
+          }
+        }
+        source = "selection";
+      } else if (layerFrontId && layerBackId && layerFrontId !== layerBackId) {
+        front = layerFrontId;
+        back = layerBackId;
+        source = "memory";
+      } else if (ids.length === 1 && layerBackId && layerBackId !== ids[0]) {
+        front = ids[0];
+        back = layerBackId;
+        source = "mixed";
+      }
+
+      if (layerSwap && front && back) {
+        var tmp = front;
+        front = back;
+        back = tmp;
+      }
+      if (back && back === front) back = "";
+      return { front: front, back: back, selected: ids, active: active, source: source };
+    }
+
+    function photoLabel(id) {
+      return photoLabelQuick(id);
+    }
+
+    function photoThumbUrl(id) {
+      var p = photoRecordForId(id);
+      if (p && p.thumbnailUrl) {
+        try {
+          if (api.catalog && api.catalog.requestThumbnail) api.catalog.requestThumbnail(id);
+        } catch (e) { /* ignore */ }
+        return p.thumbnailUrl;
+      }
+      return "";
+    }
+
+    // Live Library selection: count + keep Other-Layer pair in sync.
+    useEffect(function () {
+      function tick() {
+        try {
+          var ids = getSelectedPhotoIds();
+          setSelCount(ids.length);
+          var id = ids[0] || "";
+          if (id !== lastSourceIdRef.current) {
+            void loadSourcePreview();
+          }
+          var key = ids.join("|");
+          if (key !== layerSelKeyRef.current) {
+            layerSelKeyRef.current = key;
+            setLayerSwap(false);
+          }
+          if (ids.length >= 2) {
+            var f = ids[0];
+            var b = ids[ids.length - 1];
+            if (b === f) {
+              for (var i = 1; i < ids.length; i++) {
+                if (ids[i] !== f) { b = ids[i]; break; }
+              }
+            }
+            if (f && b && f !== b) {
+              setLayerFrontId(f);
+              setLayerBackId(b);
+            }
+          }
+        } catch (e) {
+          setSelCount(0);
+        }
+      }
+      tick();
+      var t = setInterval(tick, 800);
+      var unsub = null;
+      try {
+        var store = api.stores && api.stores.useCatalogStore;
+        if (store && typeof store.subscribe === "function") {
+          unsub = store.subscribe(function () { tick(); });
+        }
+      } catch (e) { /* ignore */ }
+      return function () {
+        clearInterval(t);
+        if (typeof unsub === "function") unsub();
+      };
+    }, []);
+
+    // Auto-preview after idle delay (settings; 0 = off).
+    useEffect(function () {
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      if (!selected || selected.unsupported || values == null) return;
+      if (skipAutoOnceRef.current) {
+        skipAutoOnceRef.current = false;
+        return;
+      }
+      var delaySec = Number(setting("autoPreviewDelaySec", 10));
+      if (!Number.isFinite(delaySec) || delaySec <= 0) return;
+      autoTimerRef.current = setTimeout(function () {
+        autoTimerRef.current = null;
+        void run(false, { auto: true });
+      }, Math.round(delaySec * 1000));
+      return function () {
+        if (autoTimerRef.current) {
+          clearTimeout(autoTimerRef.current);
+          autoTimerRef.current = null;
+        }
+      };
+    }, [selectedId, values]);
+
+    function setParam(key, v) {
+      setValues(function (prev) {
+        var next = Object.assign({}, prev || {});
+        next[key] = v;
+        return next;
+      });
+    }
+
+    function stop() {
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      if (abortRef.current) abortRef.current.abort();
+      // Capture can't always be aborted — force UI unlock so Preview isn't stuck.
+      setBusy(false);
+      busyRef.current = false;
+      setStatus("Stopped");
+      console.warn("[gmic-studio] stop — busy cleared");
+    }
+
+    function isAbort(err) {
+      return err && (err.name === "AbortError" || /abort/i.test(String(err.message)));
+    }
+
+    function labOnlyKeys(adapter) {
+      if (!adapter) return [];
+      var on = labVaryOn;
+      return (adapter.vary || [])
+        .filter(function (spec) {
+          if (on && Object.prototype.hasOwnProperty.call(on, spec.key)) return !!on[spec.key];
+          return spec.enabled !== false && spec.mode !== "fixed";
+        })
+        .map(function (spec) { return spec.key; });
+    }
+
+    function clearLabResults() {
+      setLabResults(function (prev) {
+        prev.forEach(function (r) {
+          if (r && r.url) try { URL.revokeObjectURL(r.url); } catch (e) { /* ignore */ }
+        });
+        return [];
+      });
+    }
+
+    /**
+     * Run Experiment Lab jobs through the existing bridge (validated command+args).
+     * @param {'grid'|'random'} mode
+     */
+    async function runLabExperiment(mode) {
+      var filter = selectedRef.current;
+      var adapter = adapterForFilter(filter);
+      if (!filter || !adapter) {
+        setStatus("Experiment Lab: no adapter for this filter");
+        return;
+      }
+      if (abortRef.current) abortRef.current.abort();
+      var ac = new AbortController();
+      abortRef.current = ac;
+      setBusy(true);
+      busyRef.current = true;
+      clearLabResults();
+      setLabOpen(true);
+
+      var onlyKeys = labOnlyKeys(adapter);
+      var built =
+        mode === "random"
+          ? buildRandomJobs(adapter, filter, { onlyKeys: onlyKeys, baseValues: valuesRef.current })
+          : buildGridJobs(adapter, filter, { onlyKeys: onlyKeys, baseValues: valuesRef.current });
+      var jobs = built.jobs || [];
+      var limits = built.limits || resolveLimits(adapter.limits);
+
+      if (!jobs.length) {
+        setStatus("Lab: no valid combinations (check P/Q or enable more axes)");
+        setBusy(false);
+        busyRef.current = false;
+        return;
+      }
+
+      setStatus(
+        "Lab " + mode + " · " + jobs.length + " jobs" +
+          (built.truncated ? " (truncated)" : "") +
+          (built.skipped ? " · skipped " + built.skipped : "")
+      );
+      setLabProgress("0 / " + jobs.length);
+
+      try {
+        var edge = limits.previewMaxEdge || 512;
+        var input = await getInputBlob(edge, { bitDepth: limits.previewBitDepth || 8 });
+        if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+
+        var collected = [];
+        for (var i = 0; i < jobs.length; i++) {
+          if (ac.signal.aborted) break;
+          setLabProgress(i + 1 + " / " + jobs.length);
+          setStatus("Lab " + (i + 1) + "/" + jobs.length + " · " + (jobs[i].label || ""));
+          var processed = await processBlobWithCommand(
+            input,
+            filter,
+            jobs[i].values,
+            ac.signal,
+            null,
+            { bitDepth: limits.previewBitDepth || 8, keepAll: false }
+          );
+          var blob = processed && processed.blobs ? processed.blobs[0] : processed;
+          var url = URL.createObjectURL(blob);
+          collected.push({
+            label: jobs[i].label || "#" + (i + 1),
+            values: jobs[i].values,
+            url: url,
+          });
+          setLabResults(collected.slice());
+        }
+
+        if (collected[0]) {
+          setLayerUrl("source", input);
+          try {
+            var firstBlob = await fetch(collected[0].url).then(function (r) { return r.blob(); });
+            showPreview(firstBlob, "filter");
+            setValues(Object.assign({}, collected[0].values));
+          } catch (e) { /* ignore */ }
+        }
+
+        setStatus(
+          "Lab done · " + collected.length + " results" +
+            (ac.signal.aborted ? " (stopped)" : "") +
+            (built.truncated ? " · combo cap " + limits.maxCombos : "")
+        );
+      } catch (err) {
+        if (isAbort(err)) setStatus("Lab stopped");
+        else {
+          console.error("[gmic-studio] lab failed", err);
+          setStatus("Lab error: " + (err && err.message ? err.message : err));
+        }
+      } finally {
+        if (abortRef.current === ac) {
+          abortRef.current = null;
+          setBusy(false);
+          busyRef.current = false;
+        }
+        setLabProgress("");
+      }
+    }
+
+    function addCurrentToStack() {
+      var filter = selectedRef.current;
+      if (!filter) {
+        setStatus("Pick a filter before adding to the stack");
+        return;
+      }
+      if (filterStackRef.current.length >= STACK_MAX_STEPS) {
+        setStatus("Stack is full (max " + STACK_MAX_STEPS + ")");
+        return;
+      }
+      // Always fill a new empty slot — never mutate the currently edited step.
+      setStackEditSlotId(null);
+      var step = normalizeStackStep({
+        slotId: newStackSlotId(),
+        filterId: filter.id,
+        command: filter.command,
+        name: filter.name,
+        values: cloneValues(valuesRef.current),
+        enabled: true,
+      });
+      var slotNum = filterStackRef.current.length + 1;
+      setFilterStack(function (prev) { return prev.concat([step]); });
+      setStackEditSlotId(step.slotId);
+      setStatus("Slot " + slotNum + " · " + (step.name || step.command));
+    }
+
+    function selectStackStep(slotId, stepOverride) {
+      var step =
+        stepOverride ||
+        filterStackRef.current.find(function (s) { return s && s.slotId === slotId; });
+      if (!step) return;
+      var f = resolveStackFilter(step, filters);
+      if (!f) {
+        setStatus("Stack step not in catalogue: " + (step.name || step.command));
+        return;
+      }
+      setStackEditSlotId(step.slotId);
+      setSelectedId(f.id);
+      setValues(Object.assign({}, defaultsFor(f), cloneValues(step.values)));
+      if (f.category) setCategory(f.category);
+    }
+
+    function saveCurrentStackAsTemplate() {
+      var steps = filterStackRef.current.map(normalizeStackStep).filter(Boolean);
+      if (!steps.length) {
+        setStatus("Stack is empty — add filters first");
+        return;
+      }
+      var name = String(templateName || "").trim() || stackFilterLabel(steps);
+      name = name.slice(0, 80);
+      var nameKey = name.toLowerCase();
+      var existing = stackTemplates.find(function (t) {
+        return t && String(t.name || "").toLowerCase() === nameKey;
+      });
+      var tpl = {
+        id: existing ? existing.id : newStackSlotId(),
+        name: name,
+        savedAt: Date.now(),
+        steps: steps,
+      };
+      setStackTemplates(function (prev) {
+        var next = [tpl].concat(
+          prev.filter(function (t) {
+            return t && t.id !== tpl.id && String(t.name || "").toLowerCase() !== nameKey;
+          })
+        );
+        saveStackTemplates(next);
+        return next;
+      });
+      setTemplateName("");
+      setStatus(
+        (existing ? "Updated" : "Saved") + " G'MIC template · " + tpl.name
+      );
+    }
+
+    function loadStackTemplate(tplId) {
+      var tpl = stackTemplates.find(function (t) { return t && t.id === tplId; });
+      if (!tpl) return;
+      var steps = (tpl.steps || []).map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
+      filterStackRef.current = steps;
+      setFilterStack(steps);
+      if (steps[0]) selectStackStep(steps[0].slotId, steps[0]);
+      else setStackEditSlotId(null);
+      setStatus("Loaded template · " + tpl.name + " (" + steps.length + " steps)");
+    }
+
+    function deleteStackTemplate(tplId) {
+      setStackTemplates(function (prev) {
+        var next = prev.filter(function (t) { return t && t.id !== tplId; });
+        saveStackTemplates(next);
+        return next;
+      });
+    }
+
+    function renameStackTemplate(tplId) {
+      var tpl = stackTemplates.find(function (t) { return t && t.id === tplId; });
+      if (!tpl) return;
+      var nextName = "";
+      try {
+        nextName = window.prompt("Rename G'MIC template", tpl.name || "");
+      } catch (e) {
+        return;
+      }
+      if (nextName == null) return;
+      nextName = String(nextName).trim().slice(0, 80);
+      if (!nextName) {
+        setStatus("Template name cannot be empty");
+        return;
+      }
+      var nameKey = nextName.toLowerCase();
+      var clash = stackTemplates.find(function (t) {
+        return t && t.id !== tplId && String(t.name || "").toLowerCase() === nameKey;
+      });
+      if (clash) {
+        setStatus("Name already used · pick another or overwrite via Save");
+        return;
+      }
+      setStackTemplates(function (prev) {
+        var next = prev.map(function (t) {
+          if (!t || t.id !== tplId) return t;
+          return Object.assign({}, t, { name: nextName, savedAt: Date.now() });
+        });
+        saveStackTemplates(next);
+        return next;
+      });
+      setStatus("Renamed template · " + nextName);
+    }
+
+    /**
+     * Run current filter OR active stack on one input blob.
+     * Shared by Preview/Apply and batch so Apply always honors the stack.
+     */
+    async function processPipeline(inputBlob, inputBlob2, signal, pipeOpts) {
+      pipeOpts = pipeOpts || {};
+      var bitDepth = pipeOpts.bitDepth != null ? pipeOpts.bitDepth : 8;
+      var keepAll = !!pipeOpts.keepAll;
+      var statusPrefix = pipeOpts.statusPrefix || "";
+      var filter = selectedRef.current;
+      var vals = valuesRef.current;
+      var stackSteps = enabledStackSteps(filterStackRef.current);
+      var useStack = stackSteps.length >= 1;
+      if (!useStack && !filter) {
+        throw new Error("No filter or stack to run");
+      }
+
+      var blobs;
+      var resultName = filter ? filter.name : "gmic";
+      if (useStack) {
+        var current = inputBlob;
+        var lastBlobs = null;
+        for (var si = 0; si < stackSteps.length; si++) {
+          if (signal && signal.aborted) {
+            throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+          }
+          var step = stackSteps[si];
+          var stepFilter = resolveStackFilter(step, filters);
+          if (!stepFilter) {
+            throw new Error("Stack step missing from catalogue: " + (step.name || step.command));
+          }
+          if (statusPrefix) {
+            setStatus(
+              statusPrefix +
+                " stack " + (si + 1) + "/" + stackSteps.length +
+                " · " + (step.name || stepFilter.name)
+            );
+          }
+          var stepIn2 =
+            si === 0 && wantsSecondLayer(stepFilter, step.values) ? inputBlob2 : null;
+          var isLast = si === stackSteps.length - 1;
+          var processedStep = await processBlobWithCommand(
+            current,
+            stepFilter,
+            step.values || {},
+            signal,
+            stepIn2,
+            { bitDepth: bitDepth, keepAll: !!(keepAll && isLast) }
+          );
+          lastBlobs = processedStep && processedStep.blobs ? processedStep.blobs : [processedStep];
+          current = lastBlobs[0];
+          if (!current || !current.size) {
+            throw new Error("Stack step produced an empty image: " + (step.name || stepFilter.name));
+          }
+        }
+        blobs = lastBlobs;
+        resultName = stackFilterLabel(stackSteps);
+      } else {
+        var processed = await processBlobWithCommand(inputBlob, filter, vals, signal, inputBlob2, {
+          bitDepth: bitDepth,
+          keepAll: keepAll,
+        });
+        blobs = processed && processed.blobs ? processed.blobs : [processed];
+      }
+      return { blobs: blobs, resultName: resultName, usedStack: useStack, stackSteps: stackSteps };
+    }
+
+    function pipelineWantsSecondLayer() {
+      var stackSteps = enabledStackSteps(filterStackRef.current);
+      if (stackSteps.length >= 1) {
+        var f0 = resolveStackFilter(stackSteps[0], filters);
+        return wantsSecondLayer(f0, stackSteps[0].values || {});
+      }
+      return wantsSecondLayer(selectedRef.current, valuesRef.current);
+    }
+
+    async function run(andImport, opts) {
+      opts = opts || {};
+      var filter = selectedRef.current;
+      var vals = valuesRef.current;
+      var stackSteps = enabledStackSteps(filterStackRef.current);
+      var useStack = stackSteps.length >= 1;
+      if (!useStack && !filter) return;
+      if (opts.auto && busyRef.current) return;
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      // Abort any in-flight preview when starting a new one.
+      if (abortRef.current) abortRef.current.abort();
+      var ac = new AbortController();
+      abortRef.current = ac;
+      var gen = ++previewGenRef.current;
+      setBusy(true);
+      busyRef.current = true;
+      setStatus(andImport ? "Applying…" : opts.auto ? "Auto-preview…" : "Previewing…");
+      console.log(
+        "[gmic-studio] run",
+        andImport ? "apply" : opts.auto ? "auto-preview" : "preview",
+        useStack
+          ? ("stack×" + stackSteps.length + " · " + stackFilterLabel(stackSteps))
+          : (filter.command || filter.name)
+      );
+      try {
+        var edge = andImport ? maxEdge("apply") : maxEdge("preview");
+        // Apply follows Output format (JPEG→8, PNG/TIFF→16). Preview stays 8-bit/fast.
+        var bitDepth = andImport ? applyBitDepth() : 8;
+        var keepAll = !!andImport;
+        var pixelOpts = { bitDepth: bitDepth };
+        var layers = resolveLayerIds();
+        var input = null;
+        var input2 = null;
+        var firstFilter = useStack
+          ? resolveStackFilter(stackSteps[0], filters) || filter
+          : filter;
+        var firstVals = useStack ? (stackSteps[0].values || {}) : vals;
+        if (wantsSecondLayer(firstFilter, firstVals)) {
+          if (!layers.front || !layers.back) {
+            throw new Error(
+              "Other Layer needs two photos. Select 2 in Library (1st = front, last = back), then Preview."
+            );
+          }
+          setStatus("Loading front · " + photoLabel(layers.front) + "…");
+          input = await blobForPhotoId(layers.front, edge, pixelOpts);
+          if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+          setStatus("Loading back · " + photoLabel(layers.back) + "…");
+          input2 = await blobForPhotoId(layers.back, edge || maxEdge("preview") || 1024, pixelOpts);
+        } else {
+          input = await getInputBlob(edge, pixelOpts);
+        }
+        if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+        console.log(
+          "[gmic-studio] input",
+          input.size,
+          "bytes · type=",
+          input.type,
+          input2 ? "+ layer2" : "",
+          "bitDepth=",
+          bitDepth,
+          "front=",
+          layers.front || "?",
+          "back=",
+          layers.back || "—"
+        );
+
+        var pipe = await processPipeline(input, input2, ac.signal, {
+          bitDepth: bitDepth,
+          keepAll: keepAll,
+          statusPrefix: andImport ? "Apply" : "Preview",
+        });
+        var blobs = pipe.blobs;
+        var resultName = pipe.resultName;
+
+        if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+        if (gen !== previewGenRef.current) return;
+        var blob = blobs[0];
+        // Keep the exact input as "before" so View modes unlock after every Preview.
+        setLayerUrl("source", input);
+        showPreview(blob, "filter");
+        console.log("[gmic-studio] preview URL set · outputs=", blobs.length, pipe.usedStack ? "(stack)" : "");
+
+        if (andImport) {
+          setStatus("Importing" + (blobs.length > 1 ? " " + blobs.length + " images…" : "…"));
+          var importId =
+            (wantsSecondLayer(firstFilter, firstVals) && layers.front) ||
+            getSelectedPhotoIds()[0] ||
+            null;
+          var outCfgApply = outputConfig();
+          var r = await importResults(
+            blobs.map(function (b, i) {
+              return {
+                blob: b,
+                photoId: importId,
+                filterName: resultName,
+                part: blobs.length > 1 ? i + 1 : undefined,
+                ext: outCfgApply.ext,
+                mime: outCfgApply.mime,
+              };
+            }),
+            { open: true }
+          );
+          if (r.imported) {
+            setStatus(
+              "Imported " +
+                r.imported +
+                (r.via === "saveBeside" ? " (beside original)" : "") +
+                (r.ids && r.ids[0] ? " · opened (" + r.ids[0].slice(0, 8) + "…)" : "")
+            );
+          } else if (r.downloaded) setStatus("Downloaded to your Downloads folder");
+          else setStatus("Import produced no photo");
+        } else {
+          setStatus(
+            (opts.auto ? "Auto-preview" : "Preview") +
+              " ready (" +
+              Math.round(blob.size / 1024) +
+              " KB" +
+              (blobs.length > 1 ? " · " + blobs.length + " outs" : "") +
+              ")"
+          );
+        }
+      } catch (err) {
+        if (isAbort(err)) {
+          // Newer run superseded this one — leave UI to the newer job.
+          if (abortRef.current !== ac) return;
+          setStatus("Stopped");
+        } else {
+          console.error("[gmic-studio] run failed", err);
+          setStatus("Error: " + err.message);
+        }
+      } finally {
+        if (abortRef.current === ac) {
+          abortRef.current = null;
+          setBusy(false);
+          busyRef.current = false;
+        }
+      }
+    }
+
+    function matchingLayerOffer() {
+      var photoId = targetPhotoId();
+      var offer = layerOffer;
+      if (!photoId || !offer || typeof offer !== "object") return null;
+      if (String(offer.photoId || "") !== photoId) return null;
+      if (typeof offer.pngBase64 !== "string" || !offer.pngBase64) return null;
+      return offer;
+    }
+
+    async function sendToImageLayers() {
+      var filter = selectedRef.current;
+      var vals = valuesRef.current;
+      var stackSteps = enabledStackSteps(filterStackRef.current);
+      var useStack = stackSteps.length >= 1;
+      if (!useStack && !filter) return;
+      var photoId = targetPhotoId();
+      if (!photoId) {
+        setStatus("Open the photo in Develop first. Image Layers only accepts a layer for that photo.");
+        return;
+      }
+      if (!api.variables || typeof api.variables.set !== "function") {
+        setStatus("Image Layers handoff needs Safelight shared variables (3.0.1+).");
+        return;
+      }
+      if (abortRef.current) abortRef.current.abort();
+      var ac = new AbortController();
+      abortRef.current = ac;
+      var gen = ++previewGenRef.current;
+      setBusy(true);
+      busyRef.current = true;
+      var offer = matchingLayerOffer();
+      var replace = !!(offer && typeof offer.layerId === "string" && offer.layerId);
+      setStatus(replace ? "Sending replacement layer…" : "Sending layer to Image Layers…");
+      try {
+        var edge = LAYER_LONG_EDGE;
+        var firstFilter = useStack
+          ? resolveStackFilter(stackSteps[0], filters) || filter
+          : filter;
+        var firstVals = useStack ? (stackSteps[0].values || {}) : vals;
+        if (wantsSecondLayer(firstFilter, firstVals)) {
+          throw new Error("Other Layer needs two Library photos. Use Apply for that, or pick a single-image filter.");
+        }
+        var input = offer
+          ? b64ToBlob(offer.pngBase64, "image/png")
+          : await getInputBlob(edge, { bitDepth: 8 });
+        if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+        var pipe = await processPipeline(input, null, ac.signal, {
+          bitDepth: 8,
+          keepAll: false,
+          statusPrefix: "Layer",
+        });
+        if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+        if (gen !== previewGenRef.current) return;
+        var blob = pipe.blobs && pipe.blobs[0];
+        if (!blob) throw new Error("G'MIC left no image to send.");
+        setLayerUrl("source", input);
+        showPreview(blob, "filter");
+        var resultName = pipe.resultName || "G'MIC Studio";
+        var item = {
+          id: "gmic-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+          action: replace ? "replace" : "add",
+          photoId: photoId,
+          pngBase64: await blobToPngBase64(blob),
+          name: offer && offer.name ? String(offer.name) + " · " + resultName : String(resultName),
+          opacity: 1,
+          blend: 0,
+          source: "gmic-studio",
+          command: useStack ? stackFilterLabel(stackSteps) : commandPreview(filter, vals),
+        };
+        if (replace) item.targetLayerId = offer.layerId;
+        pushLayerInbox(item);
+        var queued = developPhotoId() !== photoId;
+        setStatus(
+          (replace ? "Replaced" : "Added") +
+            " layer \"" + item.name + "\" in Image Layers." +
+            (queued ? " Open that photo in Develop to see it." : "")
+        );
+      } catch (err) {
+        if (isAbort(err)) {
+          if (abortRef.current !== ac) return;
+          setStatus("Stopped");
+        } else {
+          console.error("[gmic-studio] layer handoff failed", err);
+          setStatus("Error: " + (err && err.message ? err.message : err));
+        }
+      } finally {
+        if (abortRef.current === ac) {
+          abortRef.current = null;
+          setBusy(false);
+          busyRef.current = false;
+        }
+      }
+    }
+
+    async function runBatch() {
+      var stackSteps = enabledStackSteps(filterStackRef.current);
+      var useStack = stackSteps.length >= 1;
+      if (!useStack && !selected) return;
+      var allIds = getSelectedPhotoIds();
+      if (!allIds.length) {
+        setStatus("No photos selected in Library");
+        return;
+      }
+      var useLayer2 = pipelineWantsSecondLayer();
+      var batchLayers = useLayer2 ? resolveLayerIds() : null;
+      var backId = batchLayers && batchLayers.back ? batchLayers.back : "";
+      // Other Layer back photo = input only, never an apply target.
+      var ids = useLayer2 ? applyTargetIds(allIds, backId || (batchLayers && batchLayers.back)) : allIds.slice();
+      if (useLayer2) {
+        if (!backId) {
+          setStatus("Other Layer needs a back photo (select 2 in Library: mains… + back last)");
+          return;
+        }
+        if (!ids.length) {
+          setStatus("No main photo to apply on (back-side photo is input only)");
+          return;
+        }
+      }
+      // Cancel any auto-preview / previous job so it cannot abort this batch mid-way.
+      if (autoTimerRef.current) {
+        clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      skipAutoOnceRef.current = true;
+      if (abortRef.current) abortRef.current.abort();
+      var ac = new AbortController();
+      abortRef.current = ac;
+      var edge = maxEdge("apply");
+      var batchDepth = applyBitDepth();
+      var batchPixel = { bitDepth: batchDepth };
+      setBusy(true);
+      busyRef.current = true;
+      var ok = 0;
+      var fail = 0;
+      var imported = 0;
+      var pendingImports = [];
+      var lastOpenId = null;
+      var label =
+        useStack ? stackFilterLabel(stackSteps) : (selected && selected.name) || "gmic";
+      try {
+        var sharedBack = null;
+        if (useLayer2 && backId) {
+          setStatus("Loading back layer…");
+          sharedBack = await blobForPhotoId(backId, edge, batchPixel);
+        }
+        // Phase 1: process every photo fully (stack chain) — no Library navigation yet.
+        for (var i = 0; i < ids.length; i++) {
+          if (ac.signal.aborted) break;
+          setStatus(
+            "Batch " + (i + 1) + "/" + ids.length +
+              (useStack ? " · " + label : "") +
+              "…"
+          );
+          try {
+            if (useLayer2 && ids[i] === backId) continue;
+            var inputBlob = await blobForPhotoId(ids[i], edge, batchPixel);
+            var inputBlob2 = useLayer2 ? sharedBack : null;
+            if (useLayer2 && !inputBlob2) {
+              throw new Error("Other Layer back photo failed to load");
+            }
+            var pipe = await processPipeline(inputBlob, inputBlob2, ac.signal, {
+              bitDepth: batchDepth,
+              keepAll: true,
+              statusPrefix: "Batch " + (i + 1) + "/" + ids.length,
+            });
+            var outBlobs = pipe.blobs || [];
+            if (outBlobs[0]) showPreview(outBlobs[0], "filter");
+            pendingImports.push({
+              photoId: ids[i],
+              seq: i + 1,
+              filterName: pipe.resultName || label,
+              blobs: outBlobs,
+            });
+            ok++;
+          } catch (err) {
+            if (isAbort(err)) break;
+            fail++;
+            console.warn("[gmic-studio] batch item failed", ids[i], err);
+          }
+        }
+
+        if (ac.signal.aborted) {
+          setStatus(
+            "Batch stopped · " + ok + " rendered" +
+              (fail ? ", " + fail + " failed" : "") +
+              " · nothing imported yet"
+          );
+          return;
+        }
+
+        // Phase 2: import all results without opening Develop/Library between items.
+        var outCfgBatch = outputConfig();
+        for (var j = 0; j < pendingImports.length; j++) {
+          if (ac.signal.aborted) break;
+          var item = pendingImports[j];
+          setStatus("Importing " + (j + 1) + "/" + pendingImports.length + "…");
+          var r = await importResults(
+            item.blobs.map(function (b, pi) {
+              return {
+                blob: b,
+                photoId: item.photoId,
+                filterName: item.filterName,
+                seq: item.seq,
+                part: item.blobs.length > 1 ? pi + 1 : undefined,
+                ext: outCfgBatch.ext,
+                mime: outCfgBatch.mime,
+              };
+            }),
+            { open: false }
+          );
+          imported += r.imported || r.downloaded || 0;
+          if (r.ids && r.ids[0]) lastOpenId = r.ids[0];
+        }
+
+        // Phase 3: only now jump to Library/Develop (after the full batch).
+        if (!ac.signal.aborted && lastOpenId) {
+          setStatus("Opening result…");
+          await openImportedPhoto(lastOpenId);
+        }
+
+        var stopped = ac.signal.aborted;
+        setStatus(
+          (stopped ? "Batch stopped · " : "Batch done · ") + ok + " ok" +
+          (fail ? ", " + fail + " failed" : "") +
+          (imported ? " · imported " + imported : "") +
+          (useStack ? " · stack" : "") +
+          (useLayer2 ? " · back layer not applied" : "")
+        );
+      } catch (err) {
+        setStatus("Batch error: " + err.message);
+      } finally {
+        if (abortRef.current === ac) abortRef.current = null;
+        setBusy(false);
+        busyRef.current = false;
+      }
+    }
+
+    var panelStyle = {
+      display: "flex",
+      height: "100%",
+      background: T.surface0,
+      color: T.text,
+      fontFamily: "var(--font-ui, system-ui)",
+      fontSize: 13,
+    };
+
+    var cannotRun = !selected || selected.unsupported;
+
+    // Native search — Safelight TextInput can paint over the filter title in detached windows.
+    var searchField = React.createElement("input", {
+      type: "search",
+      placeholder: "Search filters…",
+      value: search,
+      onChange: function (e) { setSearch(e.target.value); },
+      style: Object.assign({}, inputStyle, { margin: 0, width: "100%", boxSizing: "border-box" }),
+    });
+
+    var liveValues = values || {};
+    var needOtherLayer = wantsSecondLayer(selected, liveValues);
+    var layerIds = needOtherLayer ? resolveLayerIds() : null;
+    var applyIds = needOtherLayer
+      ? applyTargetIds(getSelectedPhotoIds(), layerIds && layerIds.back)
+      : getSelectedPhotoIds();
+    var applyCount = applyIds.length;
+    var fitW = fitBox.w > 0 ? fitBox.w : Math.max(1, stageSize.w);
+    var fitH = fitBox.h > 0 ? fitBox.h : Math.max(1, stageSize.h);
+
+    return React.createElement(
+      "div",
+      { style: Object.assign({}, panelStyle, { overflow: "hidden", position: "relative" }) },
+
+      // Left column
+      React.createElement(
+        "div",
+        {
+          style: {
+            width: 260,
+            minWidth: 220,
+            borderRight: "1px solid " + T.border,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            flexShrink: 0,
+            zIndex: 1,
+            background: T.surface0,
+          },
+        },
+        React.createElement(
+          "div",
+          {
+            style: {
+              padding: "10px 8px 6px",
+              borderBottom: "1px solid " + T.border,
+              flexShrink: 0,
+            },
+          },
+          React.createElement(
+            "div",
+            { style: { fontSize: 11, fontWeight: 600, color: T.textMuted, marginBottom: 6 } },
+            "Filters"
+          ),
+          searchField
+        ),
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: 4, padding: "0 8px 8px" } },
+          categories.map(function (c) {
+            var on = category === c;
+            var label = c === FAVORITES_CAT
+              ? (favoriteIds.length ? "Favorites (" + favoriteIds.length + ")" : "Favorites")
+              : c === NEW_CAT
+                ? (newFilterIds.length ? "New (" + newFilterIds.length + ")" : "New")
+                : c;
+            return React.createElement(
+              "button",
+              {
+                key: c,
+                type: "button",
+                onClick: function () { setCategory(c); },
+                style: chipStyle(on),
+                title: c === FAVORITES_CAT
+                  ? "Your starred filters (always first)"
+                  : c === NEW_CAT
+                    ? "Filters added since the last catalogue snapshot (after update / reload)"
+                    : undefined,
+              },
+              label
+            );
+          })
+        ),
+        React.createElement(
+          "div",
+          {
+            ref: filterListRef,
+            style: { flex: 1, overflow: "auto", padding: "0 4px 8px" },
+          },
+          visible.map(function (f) {
+            var isOn = f.id === selectedId;
+            var isFav = !!favoriteSet[f.id];
+            var isNew = !!newFilterSet[f.id];
+            return React.createElement(
+              "div",
+              {
+                key: f.id,
+                "data-filter-id": f.id,
+                onClick: function () {
+                  if (f.id === selectedId) return;
+                  // Always allow switching filters — abort in-flight preview/apply first.
+                  if (autoTimerRef.current) {
+                    clearTimeout(autoTimerRef.current);
+                    autoTimerRef.current = null;
+                  }
+                  if (abortRef.current) abortRef.current.abort();
+                  setBusy(false);
+                  busyRef.current = false;
+                  // Detach from stack edit so picking a filter does not overwrite a slot.
+                  setStackEditSlotId(null);
+                  setSelectedId(f.id);
+                },
+                style: {
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  background: isOn ? T.surface2 : "transparent",
+                  border: isOn ? "1px solid " + T.sliderFill : "1px solid transparent",
+                  borderLeft: isOn
+                    ? "4px solid " + T.sliderFill
+                    : isNew
+                      ? "4px solid " + T.accent
+                      : "4px solid transparent",
+                  opacity: f.unsupported ? 0.5 : 1,
+                  display: "flex",
+                  gap: 6,
+                  alignItems: "flex-start",
+                },
+              },
+              React.createElement(
+                "button",
+                {
+                  type: "button",
+                  title: isFav ? "Remove from Favorites" : "Add to Favorites",
+                  onClick: function (e) { toggleFavorite(f.id, e); },
+                  style: {
+                    flexShrink: 0,
+                    marginTop: 1,
+                    width: 22,
+                    height: 22,
+                    padding: 0,
+                    border: "none",
+                    background: "transparent",
+                    cursor: "pointer",
+                    color: isFav ? T.accent : T.textMuted,
+                    fontSize: 15,
+                    lineHeight: "22px",
+                    textAlign: "center",
+                  },
+                },
+                isFav ? "★" : "☆"
+              ),
+              React.createElement(
+                "div",
+                { style: { flex: 1, minWidth: 0 } },
+                React.createElement(
+                  "div",
+                  {
+                    style: {
+                      fontWeight: isOn ? 700 : 500,
+                      color: T.text,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      flexWrap: "wrap",
+                    },
+                  },
+                  f.name,
+                  isNew
+                    ? React.createElement(
+                        "span",
+                        {
+                          style: {
+                            fontSize: 9,
+                            fontWeight: 700,
+                            padding: "1px 5px",
+                            borderRadius: 3,
+                            background: T.accent,
+                            color: T.white || "#fff",
+                          },
+                        },
+                        "new"
+                      )
+                    : null,
+                  f.userScript
+                    ? React.createElement(
+                        "span",
+                        {
+                          style: {
+                            fontSize: 9,
+                            fontWeight: 700,
+                            padding: "1px 5px",
+                            borderRadius: 3,
+                            background: T.sliderFill,
+                            color: T.white,
+                          },
+                        },
+                        "custom"
+                      )
+                    : null
+                ),
+                React.createElement(
+                  "div",
+                  {
+                    style: {
+                      fontSize: 11,
+                      marginTop: 2,
+                      color: T.textMuted,
+                    },
+                  },
+                  f.path || f.category
+                )
+              )
+            );
+          }),
+          !visible.length &&
+            React.createElement(
+              "div",
+              {
+                style: {
+                  padding: 16,
+                  color: "var(--color-text-muted)",
+                  textAlign: "center",
+                },
+              },
+              !filters.length
+                ? "Loading filters…"
+                : category === FAVORITES_CAT
+                  ? "No favorites yet — tap ☆ on a filter"
+                  : category === NEW_CAT
+                    ? "No new filters — reload the catalogue after a G'MIC update"
+                    : "No match"
+            ),
+          category === NEW_CAT && newFilterIds.length > 0
+            ? React.createElement(
+                "button",
+                {
+                  type: "button",
+                  onClick: function () {
+                    setNewFilterIds(clearNewFilterMarks());
+                  },
+                  style: {
+                    display: "block",
+                    width: "calc(100% - 16px)",
+                    margin: "8px auto",
+                    padding: "6px 10px",
+                    fontSize: 12,
+                    borderRadius: 6,
+                    border: "1px solid " + T.border,
+                    background: T.surface1,
+                    color: T.textMuted,
+                    cursor: "pointer",
+                  },
+                  title: "Remove all “new” marks (keeps the filters themselves)",
+                },
+                "Clear new marks"
+              )
+            : null
+        ),
+        React.createElement("input", {
+          ref: scriptFileRef,
+          type: "file",
+          accept: ".gmic,text/plain",
+          style: { display: "none" },
+          onChange: function (e) {
+            var f = e.target.files && e.target.files[0];
+            e.target.value = "";
+            if (f) void importScriptFile(f);
+          },
+        }),
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: 6, margin: 8 } },
+          React.createElement(
+            UiButton,
+            {
+              onClick: function () {
+                if (scriptFileRef.current) scriptFileRef.current.click();
+              },
+              disabled: busy,
+              title: "Import a .gmic script into the custom scripts folder (trusted scripts only)",
+            },
+            "+ Import script…"
+          ),
+          React.createElement(
+            UiButton,
+            {
+              onClick: function () { connect(true); },
+              disabled: busy,
+              title: "Reconnect and re-read the full G'MIC catalogue + custom scripts",
+            },
+            "↻ Reconnect / reload catalogue"
+          )
+        )
+      ),
+
+      // Right column
+      React.createElement(
+        "div",
+        { style: { flex: 1, display: "flex", flexDirection: "column", minWidth: 0 } },
+        React.createElement(
+          "div",
+          {
+            style: {
+              padding: "10px 16px",
+              borderBottom: "1px solid " + T.border,
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              flexShrink: 0,
+              background: T.surface0,
+              position: "relative",
+              zIndex: 2,
+            },
+          },
+          React.createElement(
+            "div",
+            {
+              style: {
+                fontWeight: 600,
+                fontSize: 15,
+                color: T.text,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              },
+            },
+            selected ? selected.name : "G'MIC Studio"
+          ),
+          React.createElement(
+            "div",
+            {
+              style: {
+                marginLeft: "auto",
+                fontSize: 12,
+                color: T.textMuted,
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+              },
+            },
+            React.createElement("span", {
+              style: {
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                background:
+                  bridge.status === "ok"
+                    ? "var(--color-label-green)"
+                    : bridge.status === "warn" || bridge.status === "checking"
+                      ? "var(--color-label-yellow)"
+                      : "var(--color-label-red)",
+              },
+            }),
+            bridge.message
+          )
+        ),
+
+        React.createElement(
+          "div",
+          { style: { flex: 1, display: "flex", minHeight: 0 } },
+          // Params (filter settings only)
+          React.createElement(
+            "div",
+            {
+              style: {
+                width: 280,
+                minWidth: 240,
+                borderRight: "1px solid " + T.border,
+                padding: 16,
+                overflow: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 14,
+              },
+            },
+            selected && selected.unsupported &&
+              React.createElement("div", { style: { fontSize: 12, color: "var(--color-label-yellow)" } },
+                selected.needsDisplay
+                  ? "This filter needs an interactive display (X11) and cannot run headless in the bridge."
+                  : selected.command === "fx_heightfield_warp"
+                    ? "Broken in G'MIC 4.0.7 (filter assigns 20 values to 21 variables). Waiting on an upstream fix."
+                    : "This filter uses a parameter type G'MIC Studio cannot send yet; Apply is disabled."),
+            selected && pointParams.length > 0 &&
+              React.createElement(
+                "div",
+                {
+                  style: {
+                    fontSize: 11,
+                    color: T.textMuted,
+                    lineHeight: 1.35,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: "1px dashed " + T.border,
+                  },
+                },
+                pointParams.length === 1
+                  ? "Select the marker, then drag it — clicking the photo does not move points."
+                  : pointParams.length + " points — select one (list or marker), then drag that marker only."
+              ),
+            selected
+              ? (selected.params || []).map(function (p) {
+                  return React.createElement(ParamControl, {
+                    key: p.key,
+                    param: p,
+                    value: liveValues[p.key] != null ? liveValues[p.key] : p.default,
+                    active: p.type === "point" && p.key === activePointKey,
+                    onActivate: p.type === "point"
+                      ? function () { setActivePointKey(p.key); }
+                      : undefined,
+                    onChange: function (v) { setParam(p.key, v); },
+                  });
+                })
+              : React.createElement(
+                  "div",
+                  { style: { color: T.textMuted } },
+                  "Select a filter"
+                ),
+            needOtherLayer && layerIds
+              ? React.createElement(
+                  "div",
+                  {
+                    key: "layer-picker",
+                    style: {
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      padding: 10,
+                      borderRadius: 6,
+                      border: "1px solid " + T.border,
+                      background: T.surface1 || T.surface2,
+                    },
+                  },
+                  React.createElement(
+                    "div",
+                    { style: { fontSize: 12, fontWeight: 600, color: T.text } },
+                    "Main + other layer"
+                  ),
+                  React.createElement(
+                    "div",
+                    {
+                      style: {
+                        fontSize: 11,
+                        color: layerIds.back ? T.textMuted : "var(--color-label-yellow)",
+                        lineHeight: 1.35,
+                      },
+                    },
+                    layerIds.source === "selection"
+                      ? "Selection: mains first, other layer = last. Apply skips the other-layer photo."
+                      : layerIds.source === "memory"
+                        ? "Using last pair (multi-select not visible in this window)."
+                        : layerIds.source === "mixed"
+                          ? "Main from selection, other layer from memory."
+                          : "Select main photo(s) + other layer last, then Preview."
+                  ),
+                  React.createElement(
+                    "div",
+                    {
+                      style: {
+                        display: "flex",
+                        alignItems: "stretch",
+                        gap: 8,
+                      },
+                    },
+                    ["front", "back"].map(function (role) {
+                      var pid = role === "front" ? layerIds.front : layerIds.back;
+                      var thumb = pid ? photoThumbUrl(pid) : "";
+                      return React.createElement(
+                        "div",
+                        {
+                          key: role,
+                          style: {
+                            flex: 1,
+                            minWidth: 0,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 4,
+                          },
+                        },
+                        React.createElement(
+                          "div",
+                          { style: { fontSize: 10, color: T.textMuted, textTransform: "uppercase" } },
+                          role === "front" ? "Main" : "Other"
+                        ),
+                        React.createElement(
+                          "div",
+                          {
+                            style: {
+                              height: 56,
+                              borderRadius: 4,
+                              border: "1px solid " + T.border,
+                              background: T.surface2 || T.surface3,
+                              backgroundImage: thumb ? "url(" + thumb + ")" : "none",
+                              backgroundSize: "cover",
+                              backgroundPosition: "center",
+                              opacity: pid ? 1 : 0.4,
+                            },
+                          }
+                        ),
+                        React.createElement(
+                          "div",
+                          {
+                            title: pid ? photoLabel(pid) : "",
+                            style: {
+                              fontSize: 10,
+                              color: pid ? T.text : "var(--color-label-yellow)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            },
+                          },
+                          pid ? photoLabel(pid) : "—"
+                        )
+                      );
+                    })
+                  ),
+                  React.createElement(
+                    "div",
+                    { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+                    React.createElement(
+                      UiButton,
+                      {
+                        title: "Swap main ↔ other layer",
+                        disabled: !(layerIds.front && layerIds.back),
+                        onClick: function () {
+                          setLayerFrontId(layerIds.back);
+                          setLayerBackId(layerIds.front);
+                          setLayerSwap(false);
+                          setStatus("Swapped main ↔ other layer");
+                        },
+                        style: { padding: "2px 10px", fontSize: 11 },
+                      },
+                      "⇄ Swap"
+                    )
+                  )
+                )
+              : null,
+            selected &&
+              React.createElement(
+                UiButton,
+                {
+                  onClick: function () {
+                    var d = defaultsFor(selected);
+                    setValues(d);
+                    saveFilterMemory(selected.id, d);
+                  },
+                  disabled: busy,
+                  style: { alignSelf: "flex-start" },
+                },
+                "Reset to defaults"
+              ),
+            labAdapter
+              ? React.createElement(
+                  "div",
+                  {
+                    key: "experiment-lab",
+                    style: {
+                      marginTop: 10,
+                      padding: 10,
+                      borderRadius: 8,
+                      border: "1px solid " + T.border,
+                      background: T.surface1,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    },
+                  },
+                  React.createElement(
+                    "div",
+                    { style: { fontWeight: 600, fontSize: 12 } },
+                    "Experiment Lab · " + labAdapter.name
+                  ),
+                  React.createElement(
+                    "div",
+                    { style: { fontSize: 11, color: T.textMuted, lineHeight: 1.35 } },
+                    labAdapter.description || "Vary parameters and compare results."
+                  ),
+                  React.createElement(
+                    "div",
+                    { style: { display: "flex", flexWrap: "wrap", gap: 4 } },
+                    (labAdapter.vary || []).map(function (spec) {
+                      if (spec.mode === "fixed") return null;
+                      var param = ((selected && selected.params) || []).find(function (p) {
+                        return p.key === spec.key;
+                      });
+                      var on =
+                        labVaryOn && Object.prototype.hasOwnProperty.call(labVaryOn, spec.key)
+                          ? !!labVaryOn[spec.key]
+                          : spec.enabled !== false;
+                      var label = (param && param.label) || spec.key;
+                      return React.createElement(
+                        "button",
+                        {
+                          key: spec.key,
+                          type: "button",
+                          disabled: busy,
+                          onClick: function () {
+                            setLabVaryOn(function (prev) {
+                              var next = Object.assign({}, prev || {});
+                              // Seed defaults once
+                              if (!prev) {
+                                (labAdapter.vary || []).forEach(function (s) {
+                                  next[s.key] = s.enabled !== false && s.mode !== "fixed";
+                                });
+                              }
+                              next[spec.key] = !on;
+                              return next;
+                            });
+                          },
+                          style: Object.assign({}, chipStyle(on), { fontSize: 10 }),
+                          title: spec.key,
+                        },
+                        label
+                      );
+                    })
+                  ),
+                  React.createElement(
+                    "div",
+                    { style: { fontSize: 11, color: T.textMuted } },
+                    (function () {
+                      var keys = labOnlyKeys(labAdapter);
+                      var n = estimateGridCount(labAdapter, selected, keys);
+                      var lim = resolveLimits(labAdapter.limits).maxCombos;
+                      return "Grid ≈ " + n + " combo" + (n === 1 ? "" : "s") + (n > lim ? " → capped at " + lim : "");
+                    })()
+                  ),
+                  React.createElement(
+                    "div",
+                    { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+                    React.createElement(
+                      UiButton,
+                      {
+                        disabled: busy || cannotRun,
+                        onClick: function () { runLabExperiment("grid"); },
+                        title: "Cartesian product of enabled axes (capped)",
+                      },
+                      "Run grid"
+                    ),
+                    React.createElement(
+                      UiButton,
+                      {
+                        disabled: busy || cannotRun,
+                        onClick: function () { runLabExperiment("random"); },
+                        title: "Random samples within enabled axes",
+                      },
+                      "Run random"
+                    ),
+                    React.createElement(
+                      UiButton,
+                      {
+                        disabled: !labResults.length,
+                        onClick: function () {
+                          clearLabResults();
+                          setLabOpen(false);
+                        },
+                      },
+                      "Clear"
+                    )
+                  ),
+                  labProgress
+                    ? React.createElement(
+                        "div",
+                        { style: { fontSize: 11, color: T.accent } },
+                        labProgress
+                      )
+                    : null
+                )
+              : null,
+            selected &&
+              React.createElement(
+                "div",
+                {
+                  style: {
+                    marginTop: "auto",
+                    paddingTop: 12,
+                    fontSize: 11,
+                    color: T.textMuted,
+                    fontFamily: "var(--font-mono, monospace)",
+                    wordBreak: "break-all",
+                  },
+                },
+                commandPreview(selected, liveValues)
+              )
+          ),
+          // Preview + point overlay (markers live in the same transform as the image → stay in sync)
+          React.createElement(
+            "div",
+            {
+              ref: previewStageRef,
+              style: {
+                flex: 1,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: T.surface1,
+                position: "relative",
+                overflow: "hidden",
+                cursor: previewUrl && previewZoom > 1 ? "grab" : "default",
+              },
+              onWheel: previewUrl
+                ? function (e) {
+                    e.preventDefault();
+                    bumpZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+                  }
+                : undefined,
+              onPointerDown: previewUrl
+                ? function (e) {
+                    if (e.button !== 0) return;
+                    // Never move points by clicking the photo — only pan when zoomed.
+                    if (previewZoom > 1) {
+                      previewDragRef.current = {
+                        kind: "pan",
+                        x: e.clientX,
+                        y: e.clientY,
+                        panX: previewPan.x,
+                        panY: previewPan.y,
+                        pointerId: e.pointerId,
+                      };
+                      try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+                    }
+                  }
+                : undefined,
+              onPointerMove: function (e) {
+                var d = previewDragRef.current;
+                if (!d) return;
+                if (d.kind === "point") {
+                  var pct = clientToImagePercent(e.clientX, e.clientY, previewImgRef.current);
+                  if (pct) setParam(d.key, formatPointXY(pct.x, pct.y));
+                  return;
+                }
+                if (d.kind === "split") {
+                  var sp = clientToImagePercent(e.clientX, e.clientY, previewImgRef.current);
+                  if (!sp) return;
+                  setSplitPos(d.axis === "v" ? sp.y : sp.x);
+                  return;
+                }
+                if (d.kind === "pan") {
+                  setPreviewPan({
+                    x: d.panX + (e.clientX - d.x),
+                    y: d.panY + (e.clientY - d.y),
+                  });
+                }
+              },
+              onPointerUp: function () { previewDragRef.current = null; },
+              onPointerCancel: function () { previewDragRef.current = null; },
+              onDoubleClick: previewUrl
+                ? function () {
+                    if (previewZoom > 1) resetPreviewView();
+                    else bumpZoom(2);
+                  }
+                : undefined,
+            },
+            previewUrl
+              ? [
+                  React.createElement(
+                    "div",
+                    {
+                      key: "preview-frame",
+                      style: {
+                        position: "relative",
+                        display: "block",
+                        lineHeight: 0,
+                        width: fitW,
+                        height: fitH,
+                        transform:
+                          "translate(" + previewPan.x + "px," + previewPan.y + "px) scale(" + previewZoom + ")",
+                        transformOrigin: "center center",
+                      },
+                    },
+                    (function () {
+                      var mode = canCompare ? previewMode : "full";
+                      var onImgLoad = function () {
+                        var img = previewImgRef.current;
+                        if (!img) return;
+                        applyFitLayout(img.naturalWidth, img.naturalHeight, measureStage());
+                      };
+                      var baseImg = {
+                        display: "block",
+                        width: fitW,
+                        height: fitH,
+                        objectFit: "fill",
+                        userSelect: "none",
+                        pointerEvents: "none",
+                      };
+                      var absImg = Object.assign({}, baseImg, {
+                        position: "absolute",
+                        left: 0,
+                        top: 0,
+                      });
+
+                      if (!canCompare || mode === "full") {
+                        return React.createElement("img", {
+                          key: "preview-img",
+                          ref: previewImgRef,
+                          src: previewUrl,
+                          alt: previewKind === "source" ? "Selected photo" : "Filter preview",
+                          draggable: false,
+                          onLoad: onImgLoad,
+                          style: baseImg,
+                        });
+                      }
+
+                      if (isSplitMode(mode)) {
+                        var axis = splitAxis(mode);
+                        var pos = Math.max(0, Math.min(100, Number(splitPos) || 50));
+                        // Compensate preview zoom so the grab hit-area stays ~12–14 CSS px.
+                        var invZ = previewZoom > 0.01 ? 1 / previewZoom : 1;
+                        var handleThick = Math.max(10, Math.round(14 * invZ));
+                        var handleStyle =
+                          axis === "h"
+                            ? {
+                                position: "absolute",
+                                top: 0,
+                                bottom: 0,
+                                left: pos + "%",
+                                width: handleThick,
+                                marginLeft: -handleThick / 2,
+                                cursor: "col-resize",
+                                zIndex: 7,
+                                pointerEvents: "auto",
+                                touchAction: "none",
+                              }
+                            : {
+                                position: "absolute",
+                                left: 0,
+                                right: 0,
+                                top: pos + "%",
+                                height: handleThick,
+                                marginTop: -handleThick / 2,
+                                cursor: "row-resize",
+                                zIndex: 7,
+                                pointerEvents: "auto",
+                                touchAction: "none",
+                              };
+                        var lineStyle =
+                          axis === "h"
+                            ? {
+                                position: "absolute",
+                                top: 0,
+                                bottom: 0,
+                                left: "50%",
+                                width: 2,
+                                marginLeft: -1,
+                                background: "rgba(255,255,255,0.92)",
+                                boxShadow: "0 0 0 1px rgba(0,0,0,0.55)",
+                                pointerEvents: "none",
+                              }
+                            : {
+                                position: "absolute",
+                                left: 0,
+                                right: 0,
+                                top: "50%",
+                                height: 2,
+                                marginTop: -1,
+                                background: "rgba(255,255,255,0.92)",
+                                boxShadow: "0 0 0 1px rgba(0,0,0,0.55)",
+                                pointerEvents: "none",
+                              };
+                        var knobStyle = {
+                          position: "absolute",
+                          left: "50%",
+                          top: "50%",
+                          width: Math.max(18, Math.round(22 * invZ)),
+                          height: Math.max(18, Math.round(22 * invZ)),
+                          marginLeft: -Math.max(9, Math.round(11 * invZ)),
+                          marginTop: -Math.max(9, Math.round(11 * invZ)),
+                          borderRadius: "50%",
+                          background: T.accent || "#5b9cff",
+                          border: "2px solid #fff",
+                          boxShadow: "0 1px 4px rgba(0,0,0,0.55)",
+                          pointerEvents: "none",
+                        };
+                        return [
+                          React.createElement("img", {
+                            key: "before",
+                            src: sourceUrl,
+                            alt: "Before",
+                            draggable: false,
+                            style: Object.assign({}, absImg, {
+                              clipPath: splitClip(mode, "before", pos),
+                            }),
+                          }),
+                          React.createElement("img", {
+                            key: "after",
+                            ref: previewImgRef,
+                            src: filterUrl,
+                            alt: "After",
+                            draggable: false,
+                            onLoad: onImgLoad,
+                            style: Object.assign({}, absImg, {
+                              clipPath: splitClip(mode, "after", pos),
+                            }),
+                          }),
+                          React.createElement(
+                            "div",
+                            {
+                              key: "split-handle",
+                              title: "Drag to compare before / after",
+                              style: handleStyle,
+                              onPointerDown: function (e) {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                previewDragRef.current = {
+                                  kind: "split",
+                                  axis: axis,
+                                  pointerId: e.pointerId,
+                                };
+                                try {
+                                  if (previewStageRef.current) {
+                                    previewStageRef.current.setPointerCapture(e.pointerId);
+                                  }
+                                } catch (err) { /* ignore */ }
+                              },
+                            },
+                            React.createElement("div", { style: lineStyle }),
+                            React.createElement("div", { style: knobStyle })
+                          ),
+                        ];
+                      }
+
+                      if (isCheckMode(mode)) {
+                        var mask = checkerMask(mode, gridSizePx);
+                        return [
+                          React.createElement("img", {
+                            key: "before",
+                            src: sourceUrl,
+                            alt: "Before",
+                            draggable: false,
+                            style: absImg,
+                          }),
+                          React.createElement("img", {
+                            key: "after",
+                            ref: previewImgRef,
+                            src: filterUrl,
+                            alt: "After",
+                            draggable: false,
+                            onLoad: onImgLoad,
+                            style: Object.assign({}, absImg, {
+                              WebkitMaskImage: mask,
+                              maskImage: mask,
+                            }),
+                          }),
+                        ];
+                      }
+
+                      // Duplicate: each half shows a full image.
+                      var horiz =
+                        mode === "dup-left" ||
+                        mode === "dup-right" ||
+                        mode === "dup-h";
+                      var order =
+                        mode === "dup-top" || mode === "dup-left"
+                          ? ["after", "before"]
+                          : ["before", "after"];
+                      var urls = { before: sourceUrl, after: filterUrl };
+                      return React.createElement(
+                        "div",
+                        {
+                          key: "dup",
+                          style: {
+                            position: "relative",
+                            width: fitW,
+                            height: fitH,
+                            display: "flex",
+                            flexDirection: horiz ? "row" : "column",
+                          },
+                        },
+                        order.map(function (layer, i) {
+                          return React.createElement(
+                            "div",
+                            {
+                              key: layer + "-" + i,
+                              style: {
+                                flex: 1,
+                                minWidth: 0,
+                                minHeight: 0,
+                                overflow: "hidden",
+                                position: "relative",
+                                background: T.surface1,
+                              },
+                            },
+                            React.createElement("img", {
+                              ref: layer === "after" ? previewImgRef : undefined,
+                              src: urls[layer],
+                              alt: layer === "after" ? "After" : "Before",
+                              draggable: false,
+                              onLoad: layer === "after" ? onImgLoad : undefined,
+                              style: {
+                                display: "block",
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "contain",
+                                userSelect: "none",
+                                pointerEvents: "none",
+                              },
+                            })
+                          );
+                        })
+                      );
+                    })(),
+                    gridOn
+                      ? React.createElement("div", {
+                          key: "preview-grid",
+                          style: Object.assign(
+                            {
+                              position: "absolute",
+                              left: 0,
+                              top: 0,
+                              right: 0,
+                              bottom: 0,
+                              pointerEvents: "none",
+                              zIndex: 1,
+                            },
+                            centerOriginGridStyle(gridSizePx)
+                          ),
+                        })
+                      : null,
+                    // Edge rulers — same center origin as the grid (50%/50%)
+                    gridOn
+                      ? [
+                          React.createElement("div", {
+                            key: "ruler-top",
+                            style: Object.assign(
+                              {
+                                position: "absolute",
+                                left: 0,
+                                top: 0,
+                                right: 0,
+                                height: 14,
+                                pointerEvents: "none",
+                                zIndex: 3,
+                                boxShadow: "inset 0 -1px 0 rgba(255,255,255,0.25)",
+                              },
+                              centerOriginRulerStyle("x", gridSizePx)
+                            ),
+                          }),
+                          React.createElement("div", {
+                            key: "ruler-left",
+                            style: Object.assign(
+                              {
+                                position: "absolute",
+                                left: 0,
+                                top: 0,
+                                bottom: 0,
+                                width: 14,
+                                pointerEvents: "none",
+                                zIndex: 3,
+                                boxShadow: "inset -1px 0 0 rgba(255,255,255,0.25)",
+                              },
+                              centerOriginRulerStyle("y", gridSizePx)
+                            ),
+                          }),
+                        ]
+                      : null,
+                    // Guide lines through points (+ crosses when grid on)
+                    pointParams.length
+                      ? React.createElement(
+                          "div",
+                          {
+                            style: {
+                              position: "absolute",
+                              left: 0,
+                              top: 0,
+                              right: 0,
+                              bottom: 0,
+                              pointerEvents: "none",
+                              zIndex: 2,
+                            },
+                          },
+                          pointParams.map(function (p, idx) {
+                            var xy = parsePointXY(
+                              liveValues[p.key] != null ? liveValues[p.key] : p.default
+                            );
+                            var isActive = p.key === activePointKey;
+                            var inv = 1 / Math.max(previewZoom, 0.01);
+                            var guideColor = isActive
+                              ? "rgba(255, 180, 40, 0.85)"
+                              : "rgba(255,255,255,0.35)";
+                            var crossSize = isActive ? 22 : 18;
+                            var arm = isActive ? 2 : 1.5;
+                            return React.createElement(
+                              "div",
+                              { key: p.key },
+                              gridOn
+                                ? [
+                                    React.createElement("div", {
+                                      key: "h",
+                                      style: {
+                                        position: "absolute",
+                                        left: 0,
+                                        right: 0,
+                                        top: xy.y + "%",
+                                        height: 0,
+                                        borderTop: "1px " + (isActive ? "solid " : "dashed ") + guideColor,
+                                        transform: "translateY(-0.5px)",
+                                        opacity: isActive ? 1 : 0.7,
+                                      },
+                                    }),
+                                    React.createElement("div", {
+                                      key: "v",
+                                      style: {
+                                        position: "absolute",
+                                        top: 0,
+                                        bottom: 0,
+                                        left: xy.x + "%",
+                                        width: 0,
+                                        borderLeft: "1px " + (isActive ? "solid " : "dashed ") + guideColor,
+                                        transform: "translateX(-0.5px)",
+                                        opacity: isActive ? 1 : 0.7,
+                                      },
+                                    }),
+                                  ]
+                                : null,
+                              React.createElement(
+                                "div",
+                                {
+                                  title: p.label || ("Point " + (idx + 1)),
+                                  onPointerDown: function (e) {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    setActivePointKey(p.key);
+                                    previewDragRef.current = {
+                                      kind: "point",
+                                      key: p.key,
+                                      pointerId: e.pointerId,
+                                    };
+                                    try {
+                                      if (previewStageRef.current) {
+                                        previewStageRef.current.setPointerCapture(e.pointerId);
+                                      }
+                                    } catch (err) { /* ignore */ }
+                                  },
+                                  style: {
+                                    position: "absolute",
+                                    left: xy.x + "%",
+                                    top: xy.y + "%",
+                                    width: crossSize,
+                                    height: crossSize,
+                                    marginLeft: -crossSize / 2,
+                                    marginTop: -crossSize / 2,
+                                    cursor: "grab",
+                                    zIndex: isActive ? 6 : 4,
+                                    pointerEvents: "auto",
+                                    transform: "scale(" + inv + ")",
+                                    transformOrigin: "center center",
+                                    userSelect: "none",
+                                  },
+                                },
+                                gridOn
+                                  ? [
+                                      React.createElement("div", {
+                                        key: "cx",
+                                        style: {
+                                          position: "absolute",
+                                          left: "50%",
+                                          top: "50%",
+                                          width: crossSize,
+                                          height: arm,
+                                          marginLeft: -crossSize / 2,
+                                          marginTop: -arm / 2,
+                                          background: isActive ? T.accent : "#fff",
+                                          boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
+                                        },
+                                      }),
+                                      React.createElement("div", {
+                                        key: "cy",
+                                        style: {
+                                          position: "absolute",
+                                          left: "50%",
+                                          top: "50%",
+                                          width: arm,
+                                          height: crossSize,
+                                          marginLeft: -arm / 2,
+                                          marginTop: -crossSize / 2,
+                                          background: isActive ? T.accent : "#fff",
+                                          boxShadow: "0 0 0 1px rgba(0,0,0,0.65)",
+                                        },
+                                      }),
+                                      pointParams.length > 1
+                                        ? React.createElement(
+                                            "span",
+                                            {
+                                              key: "n",
+                                              style: {
+                                                position: "absolute",
+                                                left: crossSize - 2,
+                                                top: -2,
+                                                fontSize: 12,
+                                                fontWeight: 700,
+                                                color: "#fff",
+                                                textShadow: "0 0 3px #000, 0 1px 2px #000",
+                                                lineHeight: 1,
+                                              },
+                                            },
+                                            String(idx + 1)
+                                          )
+                                        : null,
+                                    ]
+                                  : React.createElement(
+                                      "div",
+                                      {
+                                        style: {
+                                          width: "100%",
+                                          height: "100%",
+                                          borderRadius: "50%",
+                                          boxSizing: "border-box",
+                                          background: isActive ? T.accent : T.sliderFill,
+                                          border: "2px solid " + (isActive ? "#fff" : T.surface0),
+                                          boxShadow: "0 0 0 1px " + T.border + ", 0 1px 4px rgba(0,0,0,0.45)",
+                                          display: "flex",
+                                          alignItems: "center",
+                                          justifyContent: "center",
+                                          fontSize: 13,
+                                          fontWeight: 700,
+                                          color: isActive ? "#000" : T.text,
+                                        },
+                                      },
+                                      pointParams.length > 1 ? String(idx + 1) : "•"
+                                    )
+                              )
+                            );
+                          })
+                        )
+                      : null
+                  ),
+                  // Bottom-left: Grid + View (one bar — View used to cover Grid)
+                  React.createElement(
+                    "div",
+                    {
+                      key: "grid-view-controls",
+                      onPointerDown: stopChromeEvent,
+                      onWheel: stopChromeEvent,
+                      style: {
+                        position: "absolute",
+                        left: 10,
+                        bottom: 10,
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                        padding: "6px 8px",
+                        borderRadius: 6,
+                        background: T.surface3,
+                        border: "1px solid " + T.border,
+                        zIndex: 8,
+                        maxWidth: "58%",
+                      },
+                    },
+                    React.createElement(UiButton, {
+                      title: gridOn ? "Hide grid / guides / rulers" : "Show grid / guides / rulers",
+                      onClick: function () { setGridEnabled(!gridOn); },
+                      style: Object.assign(
+                        { padding: "2px 10px" },
+                        gridOn ? { borderColor: T.accent, color: T.accent } : {}
+                      ),
+                    }, "Grid"),
+                    gridOn
+                      ? React.createElement(
+                          "label",
+                          {
+                            key: "grid-slider-wrap",
+                            style: {
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              fontSize: 11,
+                              color: T.textMuted,
+                            },
+                          },
+                          React.createElement("span", { style: { whiteSpace: "nowrap" } }, "Size"),
+                          React.createElement("input", {
+                            type: "range",
+                            min: GRID_PX_MIN,
+                            max: GRID_PX_MAX,
+                            step: 1,
+                            value: gridSizePx,
+                            onChange: function (e) { setGridSize(e.target.value); },
+                            style: { width: 72 },
+                            title: "Grid cell size in pixels",
+                          }),
+                          React.createElement(
+                            "span",
+                            {
+                              style: {
+                                fontVariantNumeric: "tabular-nums",
+                                color: T.text,
+                                minWidth: 34,
+                              },
+                            },
+                            gridSizePx + "px"
+                          )
+                        )
+                      : null,
+                    React.createElement(
+                      "label",
+                      {
+                        key: "view-mode",
+                        title: canCompare
+                          ? "Before / after preview layout (G'MIC-Qt style)"
+                          : "Run Preview once to unlock before/after modes",
+                        style: {
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontSize: 11,
+                          color: T.textMuted,
+                          opacity: canCompare ? 1 : 0.65,
+                        },
+                      },
+                      React.createElement("span", { style: { whiteSpace: "nowrap" } }, "View"),
+                      React.createElement(
+                        "select",
+                        {
+                          value: canCompare ? previewMode : "full",
+                          disabled: !canCompare,
+                          onChange: function (e) { setPreviewModeId(e.target.value); },
+                          style: {
+                            fontSize: 11,
+                            maxWidth: 150,
+                            background: T.surface2 || T.surface1,
+                            color: T.text,
+                            border: "1px solid " + T.border,
+                            borderRadius: 4,
+                            padding: "2px 4px",
+                          },
+                        },
+                        PREVIEW_MODES.map(function (m) {
+                          return React.createElement(
+                            "option",
+                            { key: m.id, value: m.id },
+                            m.label
+                          );
+                        })
+                      )
+                    )
+                  ),
+                  React.createElement(
+                    "div",
+                    {
+                      key: "zoom-controls",
+                      onPointerDown: stopChromeEvent,
+                      onWheel: stopChromeEvent,
+                      style: {
+                        position: "absolute",
+                        right: 10,
+                        bottom: 10,
+                        display: "flex",
+                        gap: 8,
+                        alignItems: "center",
+                        padding: "6px 8px",
+                        borderRadius: 6,
+                        background: T.surface3,
+                        border: "1px solid " + T.border,
+                        zIndex: 8,
+                        maxWidth: "40%",
+                      },
+                    },
+                    React.createElement(UiButton, {
+                      title: "Fit image to the preview pane (re-measures after split-screen)",
+                      onClick: resetPreviewView,
+                      style: Object.assign(
+                        { padding: "2px 10px" },
+                        previewZoom <= 1 ? { borderColor: T.accent, color: T.accent } : {}
+                      ),
+                    }, "Fit"),
+                    React.createElement(
+                      "label",
+                      {
+                        style: {
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontSize: 11,
+                          color: T.textMuted,
+                          minWidth: 0,
+                          flex: 1,
+                        },
+                      },
+                      React.createElement("span", { style: { whiteSpace: "nowrap" } }, "Zoom"),
+                      React.createElement("input", {
+                        type: "range",
+                        min: 1,
+                        max: 8,
+                        step: 0.05,
+                        value: previewZoom,
+                        onChange: function (e) { setZoomLevel(e.target.value); },
+                        style: { width: 90, maxWidth: "100%" },
+                        title: "Zoom (1 = fit to pane)",
+                      }),
+                      React.createElement(
+                        "span",
+                        {
+                          style: {
+                            fontVariantNumeric: "tabular-nums",
+                            color: T.text,
+                            minWidth: 36,
+                          },
+                        },
+                        previewZoom <= 1.01 ? "Fit" : Math.round(previewZoom * 100) + "%"
+                      )
+                    )
+                  ),
+                  labOpen && labResults.length
+                    ? React.createElement(
+                        "div",
+                        {
+                          key: "lab-sheet",
+                          onPointerDown: stopChromeEvent,
+                          onWheel: stopChromeEvent,
+                          style: {
+                            position: "absolute",
+                            left: 10,
+                            right: 10,
+                            top: 10,
+                            maxHeight: "42%",
+                            overflow: "auto",
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: 6,
+                            padding: 8,
+                            borderRadius: 8,
+                            background: "rgba(0,0,0,0.55)",
+                            border: "1px solid " + T.border,
+                            zIndex: 9,
+                          },
+                        },
+                        labResults.map(function (r, i) {
+                          return React.createElement(
+                            "button",
+                            {
+                              key: "lab-" + i,
+                              type: "button",
+                              title: r.label,
+                              onClick: function () {
+                                setValues(Object.assign({}, r.values));
+                                fetch(r.url)
+                                  .then(function (res) { return res.blob(); })
+                                  .then(function (b) { showPreview(b, "filter"); })
+                                  .catch(function () { /* ignore */ });
+                                setStatus("Lab pick · " + r.label);
+                              },
+                              style: {
+                                width: 72,
+                                padding: 0,
+                                border: "1px solid " + T.border,
+                                borderRadius: 4,
+                                overflow: "hidden",
+                                background: T.surface2 || T.surface1,
+                                cursor: "pointer",
+                              },
+                            },
+                            React.createElement("img", {
+                              src: r.url,
+                              alt: r.label,
+                              style: { display: "block", width: "100%", height: 54, objectFit: "cover" },
+                            }),
+                            React.createElement(
+                              "div",
+                              {
+                                style: {
+                                  fontSize: 9,
+                                  padding: "2px 3px",
+                                  color: T.text,
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                },
+                              },
+                              r.label
+                            )
+                          );
+                        })
+                      )
+                    : null,
+                ]
+              : React.createElement(
+                  "div",
+                  {
+                    style: {
+                      color: T.textMuted,
+                      textAlign: "center",
+                      padding: 24,
+                    },
+                  },
+                  "Select a photo in Library — it appears here. Adjust a filter to preview."
+                )
+          ),
+
+          // Filter stack (right rail — independent of filter params)
+          React.createElement(
+            "div",
+            {
+              style: {
+                width: 260,
+                minWidth: 220,
+                borderLeft: "1px solid " + T.border,
+                padding: 14,
+                overflow: "auto",
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                background: T.surface0,
+              },
+            },
+            React.createElement(
+              "div",
+              { style: { fontWeight: 600, fontSize: 13 } },
+              "Stack" +
+                (enabledStackSteps(filterStack).length
+                  ? " · " + enabledStackSteps(filterStack).length + " active"
+                  : "")
+            ),
+            React.createElement(
+              "div",
+              { style: { fontSize: 11, color: T.textMuted, lineHeight: 1.35 } },
+              "Chain filters top→bottom (e.g. Frame → Page Curl). Add fills the next empty slot."
+            ),
+            React.createElement(
+              "div",
+              { style: { display: "flex", flexDirection: "column", gap: 4 } },
+              filterStack.map(function (step, idx) {
+                var active = step.slotId === stackEditSlotId;
+                return React.createElement(
+                  "div",
+                  {
+                    key: step.slotId,
+                    style: {
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "5px 6px",
+                      borderRadius: 4,
+                      border: active ? "1px solid var(--color-accent)" : "1px solid " + T.border,
+                      background: active ? (T.surface2 || T.surface1) : "transparent",
+                      opacity: step.enabled === false ? 0.45 : 1,
+                    },
+                  },
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      title: step.enabled === false ? "Enable step" : "Disable step",
+                      disabled: busy,
+                      onClick: function () {
+                        setFilterStack(function (prev) {
+                          return prev.map(function (s) {
+                            if (s.slotId !== step.slotId) return s;
+                            return Object.assign({}, s, { enabled: s.enabled === false });
+                          });
+                        });
+                      },
+                      style: {
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        color: T.text,
+                        padding: 0,
+                        width: 18,
+                      },
+                    },
+                    step.enabled === false ? "○" : "●"
+                  ),
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: busy,
+                      onClick: function () { selectStackStep(step.slotId, step); },
+                      style: {
+                        flex: 1,
+                        border: "none",
+                        background: "transparent",
+                        textAlign: "left",
+                        cursor: "pointer",
+                        color: T.text,
+                        fontSize: 12,
+                        padding: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      },
+                      title: (step.command || "") + " — click to edit params",
+                    },
+                    idx + 1 + ". " + (step.name || step.command || "?")
+                  ),
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: busy || idx === 0,
+                      title: "Move up",
+                      onClick: function () {
+                        setFilterStack(function (prev) {
+                          if (idx <= 0) return prev;
+                          var next = prev.slice();
+                          var tmp = next[idx - 1];
+                          next[idx - 1] = next[idx];
+                          next[idx] = tmp;
+                          return next;
+                        });
+                      },
+                      style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0 },
+                    },
+                    "↑"
+                  ),
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: busy || idx >= filterStack.length - 1,
+                      title: "Move down",
+                      onClick: function () {
+                        setFilterStack(function (prev) {
+                          if (idx >= prev.length - 1) return prev;
+                          var next = prev.slice();
+                          var tmp = next[idx + 1];
+                          next[idx + 1] = next[idx];
+                          next[idx] = tmp;
+                          return next;
+                        });
+                      },
+                      style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0 },
+                    },
+                    "↓"
+                  ),
+                  React.createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: busy,
+                      title: "Remove from stack",
+                      onClick: function () {
+                        setFilterStack(function (prev) {
+                          return prev.filter(function (s) { return s.slotId !== step.slotId; });
+                        });
+                        if (stackEditSlotId === step.slotId) setStackEditSlotId(null);
+                      },
+                      style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0 },
+                    },
+                    "×"
+                  )
+                );
+              }),
+              filterStack.length < STACK_MAX_STEPS
+                ? React.createElement(
+                    "div",
+                    {
+                      key: "empty-slot",
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "6px 8px",
+                        borderRadius: 4,
+                        border: "1px dashed " + T.border,
+                        color: T.textMuted,
+                        fontSize: 12,
+                      },
+                    },
+                    React.createElement(
+                      "span",
+                      { style: { opacity: 0.7 } },
+                      filterStack.length + 1 + "."
+                    ),
+                    React.createElement(
+                      "span",
+                      { style: { flex: 1, fontStyle: "italic" } },
+                      "empty slot"
+                    )
+                  )
+                : null
+            ),
+            React.createElement(
+              UiButton,
+              {
+                onClick: addCurrentToStack,
+                disabled: busy || !selected || filterStack.length >= STACK_MAX_STEPS,
+                title: "Put the current filter + settings into the next empty slot (does not overwrite existing slots)",
+              },
+              filterStack.length >= STACK_MAX_STEPS
+                ? "Stack full"
+                : "+ Add to empty slot"
+            ),
+            filterStack.length
+              ? React.createElement(
+                  UiButton,
+                  {
+                    onClick: function () {
+                      setFilterStack([]);
+                      setStackEditSlotId(null);
+                      setStatus("Stack cleared");
+                    },
+                    disabled: busy,
+                  },
+                  "Clear stack"
+                )
+              : null,
+            React.createElement("hr", {
+              style: { border: "none", borderTop: "1px solid " + T.border, margin: "4px 0" },
+            }),
+            React.createElement(
+              "div",
+              { style: { fontSize: 11, fontWeight: 600, color: T.textMuted } },
+              "G'MIC templates"
+            ),
+            React.createElement(
+              "div",
+              { style: { display: "flex", gap: 6 } },
+              React.createElement("input", {
+                type: "text",
+                value: templateName,
+                placeholder: "Template name…",
+                disabled: busy || !filterStack.length,
+                onChange: function (e) { setTemplateName(e.target.value); },
+                style: {
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: 12,
+                  padding: "4px 8px",
+                  borderRadius: 4,
+                  border: "1px solid " + T.border,
+                  background: T.surface1 || T.surface0,
+                  color: T.text,
+                },
+              }),
+              React.createElement(
+                UiButton,
+                {
+                  onClick: saveCurrentStackAsTemplate,
+                  disabled: busy || !filterStack.length,
+                  title: "Save stack as template. Same name overwrites the existing template.",
+                },
+                "Save"
+              )
+            ),
+            React.createElement(
+              "div",
+              { style: { fontSize: 10, color: T.textMuted, lineHeight: 1.3 } },
+              "Same name → overwrites."
+            ),
+            stackTemplates.length
+              ? React.createElement(
+                  "div",
+                  { style: { display: "flex", flexDirection: "column", gap: 3, maxHeight: 160, overflow: "auto" } },
+                  stackTemplates.map(function (tpl) {
+                    return React.createElement(
+                      "div",
+                      {
+                        key: tpl.id,
+                        style: { display: "flex", alignItems: "center", gap: 4 },
+                      },
+                      React.createElement(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: busy,
+                          onClick: function () { loadStackTemplate(tpl.id); },
+                          style: {
+                            flex: 1,
+                            border: "none",
+                            background: "transparent",
+                            textAlign: "left",
+                            cursor: "pointer",
+                            color: T.text,
+                            fontSize: 11,
+                            padding: "2px 0",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          },
+                          title: (tpl.steps || []).map(function (s) { return s.name; }).join(" → "),
+                        },
+                        tpl.name + " (" + ((tpl.steps && tpl.steps.length) || 0) + ")"
+                      ),
+                      React.createElement(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: busy,
+                          title: "Rename template",
+                          onClick: function () { renameStackTemplate(tpl.id); },
+                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                        },
+                        "✎"
+                      ),
+                      React.createElement(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: busy,
+                          title: "Delete template",
+                          onClick: function () { deleteStackTemplate(tpl.id); },
+                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                        },
+                        "×"
+                      )
+                    );
+                  })
+                )
+              : React.createElement(
+                  "div",
+                  { style: { fontSize: 11, color: T.textMuted } },
+                  "No saved templates yet."
+                )
+          )
+        ),
+
+        // Footer
+        React.createElement(
+          "div",
+          {
+            style: {
+              padding: "10px 16px",
+              borderTop: "1px solid " + T.border,
+              display: "flex",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 10,
+            },
+          },
+          React.createElement(
+            UiButton,
+            {
+              onClick: function () { run(false); },
+              disabled: busy || (cannotRun && !enabledStackSteps(filterStack).length),
+              title: enabledStackSteps(filterStack).length
+                ? "Preview stack: " + stackFilterLabel(filterStack)
+                : "Preview current filter",
+            },
+            enabledStackSteps(filterStack).length > 1
+              ? "Preview stack (" + enabledStackSteps(filterStack).length + ")"
+              : "Preview"
+          ),
+          React.createElement(
+            UiButton,
+            {
+              variant: "primary",
+              onClick: function () { run(true); },
+              disabled: busy || (cannotRun && !enabledStackSteps(filterStack).length),
+              title: enabledStackSteps(filterStack).length
+                ? "Apply stack: " + stackFilterLabel(filterStack)
+                : "Apply current filter",
+            },
+            enabledStackSteps(filterStack).length > 1
+              ? "Apply stack (" + enabledStackSteps(filterStack).length + ")"
+              : "Apply to photo"
+          ),
+          layersPresent
+            ? React.createElement(
+                UiButton,
+                {
+                  onClick: function () { sendToImageLayers(); },
+                  disabled: busy || (cannotRun && !enabledStackSteps(filterStack).length),
+                  title: "Run this filter and send the PNG into Image Layers. If Image Layers offered a layer for this photo, those pixels are replaced and the mask stays.",
+                },
+                (function () {
+                  var photoId = targetPhotoId();
+                  var offer = layerOffer;
+                  var replace =
+                    photoId &&
+                    offer &&
+                    String(offer.photoId || "") === photoId &&
+                    typeof offer.layerId === "string" &&
+                    offer.layerId;
+                  return replace ? "Replace layer" : "To layers";
+                })()
+              )
+            : null,
+          React.createElement(
+            UiButton,
+            {
+              onClick: function () { runBatch(); },
+              disabled:
+                busy ||
+                applyCount < 1 ||
+                (cannotRun && !enabledStackSteps(filterStack).length),
+              title: applyCount < 1
+                ? "Select one or more main photos in the Library first"
+                : enabledStackSteps(filterStack).length
+                  ? "Run stack on each selected photo. Opens Library only when the full batch is done."
+                  : needOtherLayer
+                    ? "Apply on main photo(s) only — the other-layer photo is input, not a target"
+                    : "Run this filter on each selected Library photo. Opens Library only when done.",
+              style: { opacity: applyCount < 1 ? 0.5 : 1 },
+            },
+            applyCount > 0
+              ? (enabledStackSteps(filterStack).length
+                  ? "Apply stack to selection (" + applyCount + ")"
+                  : needOtherLayer
+                    ? "Apply to main (" + applyCount + ")"
+                    : "Apply to selection (" + applyCount + ")")
+              : "Apply to selection"
+          ),
+          React.createElement(
+            UiButton,
+            {
+              variant: busy ? "danger" : undefined,
+              onClick: stop,
+              disabled: !busy,
+              title: "Stop the running preview / apply / batch (also stops gmic in the bridge)",
+              style: { opacity: busy ? 1 : 0.55 },
+            },
+            "■ Stop"
+          ),
+          React.createElement(
+            "span",
+            {
+              style: {
+                marginLeft: 8,
+                fontSize: 12,
+                color: T.textMuted,
+              },
+            },
+            status
+          )
+        )
+      )
+    );
+  }
+
+  api.registerModule({
+    id: "gmic-studio",
+    label: "G'MIC",
+    order: 80,
+    component: GmicStudioView,
+  });
+
+  if (api.registerPanel) {
+    api.registerPanel({
+      id: "com.gmic.studio.panel",
+      title: "G'MIC",
+      component: function GmicPanel() {
+        return React.createElement(
+          "div",
+          { style: { padding: 12 } },
+          React.createElement(
+            "p",
+            { style: { marginTop: 0, fontSize: 13, lineHeight: 1.4 } },
+            "Open G'MIC Studio to pick a filter, adjust parameters and apply the result to the current photo."
+          ),
+          React.createElement(
+            (api.ui && api.ui.Button) || "button",
+            {
+              onClick: function () { if (api.navigation) api.navigation.goTo("gmic-studio"); },
+              style: { padding: "6px 12px", fontWeight: 600 },
+            },
+            "Open G'MIC Studio"
+          )
+        );
+      },
+      defaultDock: { module: "develop", direction: "right", width: 240 },
+    });
+  }
+
+  // Terminal / `safelight` CLI (Safelight 3.2.6+). On 3.2.5 api.commands is absent —
+  // Anthony's official G'MIC extension needs the same API for its `gmic` verb.
+  if (api.commands && typeof api.commands.register === "function") {
+    var cmdName = "gmic-studio";
+    try {
+      var listed = typeof api.commands.list === "function" ? api.commands.list() : [];
+      var gmicTaken = (listed || []).some(function (c) { return c && c.name === "gmic"; });
+      if (!gmicTaken) cmdName = "gmic";
+    } catch (e) { /* keep gmic-studio */ }
+
+    api.commands.register({
+      name: cmdName,
+      summary: "G'MIC Studio bridge: status / filter list (Apply via the Studio module on 3.2.5)",
+      usage: [cmdName + " status", cmdName + " filters [search]"],
+      examples: [cmdName + " status", cmdName + " filters sharpen"],
+      subcommands: [
+        { name: "status", summary: "Bridge health and gmic on PATH" },
+        { name: "filters", summary: "List catalogue filters (optional search words)" },
+      ],
+      async run(ctx) {
+        var words = (ctx.words || []).map(function (w) { return String(w); });
+        var sub = (words[0] || "status").toLowerCase();
+        if (sub === "help" || sub === "--help" || sub === "-h") {
+          if (ctx.print) ctx.print(cmdName + " status | " + cmdName + " filters [search]");
+          return;
+        }
+        if (sub === "status") {
+          var h = await checkBridge();
+          var line = h.ok
+            ? "Bridge OK · gmic " +
+              ((h.gmic && h.gmic.version) || (h.gmic && h.gmic.available ? "available" : "missing"))
+            : "Bridge offline · " + (h.error || "unreachable");
+          if (ctx.print) ctx.print(line);
+          if (ctx.result) ctx.result(h);
+          return;
+        }
+        if (sub === "filters") {
+          var search = words.slice(1).join(" ").trim().toLowerCase();
+          var cat = await loadFilters(false);
+          var filters = (cat && cat.filters) || [];
+          var shown = 0;
+          for (var i = 0; i < filters.length; i++) {
+            var f = filters[i];
+            var hay = ((f.category || "") + " " + (f.name || "") + " " + (f.command || "")).toLowerCase();
+            if (search && hay.indexOf(search) < 0) continue;
+            if (ctx.print) {
+              ctx.print((f.category || "?") + " › " + (f.name || f.command) + "   " + (f.command || ""));
+            }
+            shown++;
+            if (shown >= 200) {
+              if (ctx.print) ctx.print("… truncated at 200");
+              break;
+            }
+          }
+          if (!shown && ctx.info) {
+            ctx.info(search ? 'No filter matches "' + search + '".' : "No filters in catalogue.");
+          }
+          if (ctx.result) ctx.result({ count: shown, search: search || null });
+          return;
+        }
+        if (ctx.print) {
+          ctx.print(
+            "Unknown subcommand. Use the G'MIC Studio module to Apply. " +
+              "Full Terminal Apply (`gmic filter …`) needs Safelight ≥3.2.6 or anthonyreimche/GMIC."
+          );
+        }
+      },
+    });
+    console.log("[gmic-studio] Terminal command registered:", cmdName);
+  } else {
+    console.log("[gmic-studio] Terminal: api.commands missing (needs Safelight ≥3.2.6)");
+  }
+}
+
+export function deactivate() {}

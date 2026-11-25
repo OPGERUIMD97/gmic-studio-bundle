@@ -1,0 +1,43 @@
+{
+  "id": "com.gmic.studio.api",
+  "name": "G'MIC Studio (api)",
+  "version": "0.6.2",
+  "description": "G'MIC Studio via api.programs (no HTTP bridge). Shares favorites, stack templates and prefs with the bridge Studio. To layers sends the result into Image Layers. Needs Safelight ≥3.2.6.",
+  "minAppVersion": "3.2.6",
+  "author": "Mc5",
+  "main": "index.js",
+  "categories": [
+    "Detail",
+    "Look"
+  ],
+  "keywords": [
+    "gmic",
+    "filters",
+    "effects",
+    "programs",
+    "api"
+  ],
+  "license": "GPL-3.0-or-later",
+  "permissions": {
+    "programs": true,
+    "reason": "Runs the gmic command-line program you choose (via api.programs) to preview and apply G'MIC filters in Studio."
+  },
+  "commands": [
+    {
+      "name": "gmic-studio-api",
+      "summary": "G'MIC Studio (api): status and filter list via api.programs",
+      "usage": [
+        "gmic-studio-api status",
+        "gmic-studio-api filters [search]"
+      ],
+      "examples": [
+        "gmic-studio-api status",
+        "gmic-studio-api filters sharpen"
+      ],
+      "subcommands": [
+        { "name": "status", "summary": "gmic program health via api.programs" },
+        { "name": "filters", "summary": "List catalogue filters (optional search)" }
+      ]
+    }
+  ]
+}
