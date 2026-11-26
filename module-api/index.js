@@ -427,6 +427,53 @@ export function activate(api) {
     ].filter(Boolean);
   }
 
+  /** Frame [Blur] at G'MIC's own defaults (30% / 30%, blur 5). */
+  var BUILTIN_FRAME_BLUR_ID = "builtin_frame_blur";
+
+  function frameBlurStep() {
+    return normalizeStackStep({
+      filterId: "Frames/Frame [Blur]",
+      command: "fx_frame_blur",
+      name: "Frame [Blur]",
+      values: {
+        horizontal_size_2: 30,
+        vertical_size_3: 30,
+        crop_5: 0,
+        blur_6: 5,
+        roundness_7: 0,
+        apply_color_balance_8: false,
+        balance_color_9: "128,128,128",
+        normalization_10: 0,
+        outline_size_12: 5,
+        outline_color_13: "255,255,255",
+        x_shadow_14: 2,
+        y_shadow_15: 2,
+        shadow_smoothness_16: 1,
+        shadow_contrast_17: 0,
+        x_centering_18: 0.5,
+        y_centering_19: 0.5,
+        angle_20: 0,
+      },
+      enabled: true,
+    });
+  }
+
+  function upsertBuiltinTemplate(templates, id, name, steps) {
+    var idx = templates.findIndex(function (t) {
+      return t && (t.id === id || String(t.name || "") === name);
+    });
+    var entry = {
+      id: id,
+      name: name,
+      savedAt: Date.now(),
+      steps: steps.map(function (s) {
+        return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
+      }),
+    };
+    if (idx >= 0) templates[idx] = entry;
+    else templates.unshift(entry);
+  }
+
   function ensureBuiltinFourFold() {
     var steps = builtinFourFoldStack(30, 18);
     try {
@@ -436,19 +483,8 @@ export function activate(api) {
         var parsed = JSON.parse(rawTpl);
         if (Array.isArray(parsed)) templates = parsed;
       }
-      var idx = templates.findIndex(function (t) {
-        return t && (t.id === BUILTIN_4FOLD_ID || String(t.name || "") === "4 vouwen (sym)");
-      });
-      var entry = {
-        id: BUILTIN_4FOLD_ID,
-        name: "4 vouwen (sym)",
-        savedAt: Date.now(),
-        steps: steps.map(function (s) {
-          return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
-        }),
-      };
-      if (idx >= 0) templates[idx] = entry;
-      else templates.unshift(entry);
+      upsertBuiltinTemplate(templates, BUILTIN_FRAME_BLUR_ID, "Frame (blur)", [frameBlurStep()]);
+      upsertBuiltinTemplate(templates, BUILTIN_4FOLD_ID, "4 vouwen (sym)", steps);
       localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));
     } catch (e) { /* ignore */ }
     try {
