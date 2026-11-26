@@ -25,7 +25,7 @@
   "commands": [
     {
       "name": "gmic-studio-api",
-      "summary": "G'MIC Studio (api): status and filter list via api.programs",
+      "summary": "G'MIC Studio: status and filter list via api.programs",
       "usage": [
         "gmic-studio-api status",
         "gmic-studio-api filters [search]"

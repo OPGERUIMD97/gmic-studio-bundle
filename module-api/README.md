@@ -5,7 +5,7 @@ Same Studio UI as the bridge build (`com.gmic.studio`), but runs `gmic` through 
 ## Setup
 
 1. Install / enable this extension alongside the bridge Studio if you want both.
-2. Open **G'MIC (api)** module.
+2. Open the **G'MIC Studio** module.
 3. Click **Find G'MIC** (or **Choose gmic…**) and allow the program when Safelight asks.
 4. Optionally **Update filters**, then **Reload catalogue**.
 

@@ -4248,7 +4248,7 @@ export function activate(api) {
                 whiteSpace: "nowrap",
               },
             },
-            selected ? selected.name : "G'MIC Studio (api)"
+            selected ? selected.name : "G'MIC Studio"
           ),
           React.createElement(
             "div",
@@ -5843,7 +5843,7 @@ export function activate(api) {
 
   api.registerModule({
     id: "gmic-studio-api",
-    label: "G'MIC (api)",
+    label: "G'MIC Studio",
     order: 81,
     component: GmicStudioView,
   });
@@ -5851,7 +5851,7 @@ export function activate(api) {
   if (api.registerPanel) {
     api.registerPanel({
       id: "com.gmic.studio.api.panel",
-      title: "G'MIC (api)",
+      title: "G'MIC Studio",
       component: function GmicPanel() {
         return React.createElement(
           "div",
@@ -5859,7 +5859,7 @@ export function activate(api) {
           React.createElement(
             "p",
             { style: { marginTop: 0, fontSize: 13, lineHeight: 1.4 } },
-            "Open G'MIC Studio (api) — runs gmic via api.programs (no bridge)."
+            "Open G'MIC Studio — runs gmic via api.programs (no bridge)."
           ),
           React.createElement(
             (api.ui && api.ui.Button) || "button",
@@ -5867,7 +5867,7 @@ export function activate(api) {
               onClick: function () { if (api.navigation) api.navigation.goTo("gmic-studio-api"); },
               style: { padding: "6px 12px", fontWeight: 600 },
             },
-            "Open G'MIC Studio (api)"
+            "Open G'MIC Studio"
           )
         );
       },
@@ -5886,7 +5886,7 @@ export function activate(api) {
 
     api.commands.register({
       name: cmdName,
-      summary: "G'MIC Studio (api): status / filter list via api.programs",
+      summary: "G'MIC Studio: status / filter list via api.programs",
       usage: [cmdName + " status", cmdName + " filters [search]"],
       examples: [cmdName + " status", cmdName + " filters sharpen"],
       subcommands: [
