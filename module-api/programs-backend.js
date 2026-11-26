@@ -1,6 +1,6 @@
 /**
  * G'MIC Studio (api) — run gmic through Safelight api.programs (3.2.6+).
- * No HTTP bridge. Catalogue + process mirror the bridge behaviour.
+ * Catalogue and process run through api.programs.
  */
 
 const COMMAND_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;

@@ -1,7 +1,7 @@
 /**
  * Universal Experiment Engine (v1)
  * Builds validated value maps from an adapter + catalogue filter.
- * Does not call G'MIC — Studio runs each job through the existing bridge.
+ * Does not call G'MIC — Studio runs each job through api.programs.
  */
 
 import {

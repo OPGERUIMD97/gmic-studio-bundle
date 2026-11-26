@@ -1,13 +1,13 @@
 /**
- * G'MIC Studio (api) — Safelight top-level module  v0.6.0-api
+ * G'MIC Studio — Safelight top-level module  v0.6.2
  *
- * Same Studio UI as the bridge build, but runs gmic via api.programs (Safelight ≥3.2.6).
- * Shares favorites / filter memory / stack / templates / prefs with com.gmic.studio
- * (localStorage keys stay com.gmic.studio.* — no parallel storage).
+ * Runs gmic via api.programs (Safelight ≥3.2.6).
+ * Favorites, filter memory, stack, templates and prefs stay on the
+ * com.gmic.studio.* localStorage keys.
  *
- * Workflow (like GIMP G'MIC):
+ * Workflow:
  * 1. Open a photo in Develop / select in Library
- * 2. Switch to the G'MIC Studio (api) module
+ * 2. Switch to the G'MIC Studio module
  * 3. Find / choose gmic once (permissions.programs)
  * 4. Pick a filter, Preview / Apply
  *
@@ -52,7 +52,7 @@ export function activate(api) {
   const NEW_FILTERS_KEY = "com.gmic.studio.newFilterIds";
   const FILTER_STACK_KEY = "com.gmic.studio.filterStack";
   const STACK_TEMPLATES_KEY = "com.gmic.studio.stackTemplates";
-  // Shared with bridge Studio — do not invent com.gmic.studio.api.* keys.
+  // Studio preference keys. Do not invent com.gmic.studio.api.* keys.
   const SHARED_PREFS_KEY = "com.gmic.studio.prefs";
   const SHARED_PREF_KEYS = {
     outputFormat: true,
@@ -568,7 +568,7 @@ export function activate(api) {
           { value: "tif", label: "TIFF (.tif)" },
         ],
         description:
-          "Shared with bridge Studio. JPEG is always 8-bit; PNG/TIFF Apply uses 16-bit when possible.",
+          "JPEG is always 8-bit. PNG and TIFF Apply use 16-bit when possible.",
       },
       {
         key: "outputQuality",
@@ -578,7 +578,7 @@ export function activate(api) {
         min: 1,
         max: 100,
         step: 1,
-        description: "Shared with bridge Studio. Only used when Output format is JPEG.",
+        description: "Only used when Output format is JPEG.",
       },
       {
         key: "outputNameTemplate",
@@ -586,7 +586,7 @@ export function activate(api) {
         type: "string",
         default: "{name}_gmic_{filter}",
         description:
-          "Shared. Tokens: {name}, {filter}, {stamp}, {date}, {time}, {id}, {seq}. " +
+          "Tokens: {name}, {filter}, {stamp}, {date}, {time}, {id}, {seq}. " +
           "Default + “same folder” → saveBeside (`{name}_gmic`). Custom → importFiles.",
       },
       {
@@ -600,14 +600,14 @@ export function activate(api) {
           { value: "gmic-root", label: "Top-level GMIC folder in the project" },
         ],
         description:
-          "Shared. Same + default template → saveBeside. Other folder / custom name → importFiles. Stacking either way.",
+          "Same folder and the default template use saveBeside. Another folder or a custom name uses importFiles. Stacking either way.",
       },
       {
         key: "outputSubfolderName",
         label: "GMIC subfolder name",
         type: "string",
         default: "GMIC",
-        description: "Shared with bridge Studio.",
+        description: "Folder name when Save applied images to is the GMIC subfolder.",
       },
       {
         key: "importKeywords",
@@ -615,14 +615,14 @@ export function activate(api) {
         type: "string",
         default: "gmic, gmic-studio",
         description:
-          "Shared. Comma-separated keywords on Apply (both save paths). Leave empty for none.",
+          "Comma-separated keywords on Apply. Leave empty for none.",
       },
       {
         key: "autoStackResults",
         label: "Auto-stack Apply results with source",
         type: "boolean",
         default: true,
-        description: "Shared with bridge Studio.",
+        description: "Put each Apply result in a stack with the source photo.",
       },
       {
         key: "previewMaxEdge",
@@ -632,7 +632,7 @@ export function activate(api) {
         min: 256,
         max: 4096,
         step: 64,
-        description: "Shared with bridge Studio.",
+        description: "Long edge used for Preview.",
       },
       {
         key: "applyMaxEdge",
@@ -642,7 +642,7 @@ export function activate(api) {
         min: 0,
         max: 8192,
         step: 64,
-        description: "Shared with bridge Studio.",
+        description: "Long edge for Apply and batch. 0 keeps the full size.",
       },
       {
         key: "autoPreviewDelaySec",
@@ -652,7 +652,7 @@ export function activate(api) {
         min: 0,
         max: 120,
         step: 1,
-        description: "Shared with bridge Studio.",
+        description: "Wait this long after a change, then preview. 0 turns auto-preview off.",
       },
     ],
   });
@@ -2976,7 +2976,7 @@ export function activate(api) {
     }, [selectedId, filters, category]);
 
     async function importScriptFile(file) {
-      setStatus("Custom script import via api.programs is not wired yet — use Anthony's G'MIC store, or the bridge Studio.");
+      setStatus("Custom script import is not available in this build yet.");
     }
 
     async function findGmicProgram() {
@@ -4300,7 +4300,7 @@ export function activate(api) {
             selected && selected.unsupported &&
               React.createElement("div", { style: { fontSize: 12, color: "var(--color-label-yellow)" } },
                 selected.needsDisplay
-                  ? "This filter needs an interactive display (X11) and cannot run headless in the bridge."
+                  ? "This filter needs an interactive display (X11) and cannot run here."
                   : selected.command === "fx_heightfield_warp"
                     ? "Broken in G'MIC 4.0.7 (filter assigns 20 values to 21 variables). Waiting on an upstream fix."
                     : "This filter uses a parameter type G'MIC Studio cannot send yet; Apply is disabled."),
@@ -5859,7 +5859,7 @@ export function activate(api) {
           React.createElement(
             "p",
             { style: { marginTop: 0, fontSize: 13, lineHeight: 1.4 } },
-            "Open G'MIC Studio — runs gmic via api.programs (no bridge)."
+            "Open G'MIC Studio."
           ),
           React.createElement(
             (api.ui && api.ui.Button) || "button",
@@ -5890,7 +5890,7 @@ export function activate(api) {
       usage: [cmdName + " status", cmdName + " filters [search]"],
       examples: [cmdName + " status", cmdName + " filters sharpen"],
       subcommands: [
-        { name: "status", summary: "Bridge health and gmic on PATH" },
+        { name: "status", summary: "gmic program and catalogue" },
         { name: "filters", summary: "List catalogue filters (optional search words)" },
       ],
       async run(ctx) {

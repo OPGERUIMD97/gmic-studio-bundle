@@ -3,7 +3,7 @@
  *
  * One reusable engine + thin per-filter adapters.
  * Adapters never run G'MIC themselves; they describe parameters and limits.
- * The engine builds validated value maps; Studio/bridge call known commands only.
+ * The engine builds validated value maps; Studio runs known commands only.
  */
 
 /** @typedef {'int'|'float'|'bool'|'choice'|'color'|'point'|'text'|'note'|'separator'|'hidden'|'unsupported'} ParamType */

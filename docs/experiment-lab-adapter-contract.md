@@ -3,7 +3,7 @@
 ## Principle
 
 One **Universal Experiment Engine** + thin **Filter Adapters**.  
-Adapters never execute G'MIC. They describe parameters; Studio calls the existing bridge with validated `command` + `args`.
+Adapters never execute G'MIC. They describe parameters; Studio runs gmic through api.programs with a validated `command` and `args`.
 
 ## Adapter fields
 
@@ -27,10 +27,10 @@ Adapters never execute G'MIC. They describe parameters; Studio calls the existin
 
 ## Adding a filter
 
-1. Copy `module/lab/adapters/poincare-disk.js`
+1. Copy `module-api/lab/adapters/poincare-disk.js`
 2. Point `command` at the catalogue command
 3. List `vary` keys from the catalogue
-4. Register in `module/lab/registry.js`
+4. Register in `module-api/lab/registry.js`
 5. Do **not** change the engine or rewrite the filter
 
 ## Adapters

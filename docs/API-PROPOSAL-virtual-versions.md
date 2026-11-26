@@ -110,7 +110,7 @@ api.library.getParentId(photoId: string): string | null;
 ## Example: G'MIC Studio
 
 ```js
-// After the bridge returns a processed PNG blob:
+// After Studio has a processed PNG blob:
 const version = await api.library.createVersion({
   parentId: currentPhotoId,
   mode: "raster",

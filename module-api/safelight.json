@@ -2,7 +2,7 @@
   "id": "com.gmic.studio.api",
   "name": "G'MIC Studio (api)",
   "version": "0.6.2",
-  "description": "G'MIC Studio via api.programs (no HTTP bridge). Shares favorites, stack templates and prefs with the bridge Studio. To layers sends the result into Image Layers. Needs Safelight ≥3.2.6.",
+  "description": "G'MIC Studio. Filter stack, templates and batch apply. Runs gmic through api.programs. To layers sends the result into Image Layers. Needs Safelight ≥3.2.6.",
   "minAppVersion": "3.2.6",
   "author": "Mc5",
   "main": "index.js",
@@ -35,7 +35,7 @@
         "gmic-studio-api filters sharpen"
       ],
       "subcommands": [
-        { "name": "status", "summary": "gmic program health via api.programs" },
+        { "name": "status", "summary": "gmic program and catalogue" },
         { "name": "filters", "summary": "List catalogue filters (optional search)" }
       ]
     }
