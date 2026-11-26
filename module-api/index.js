@@ -555,6 +555,7 @@ export function activate(api) {
   }
 
   api.registerSettings({
+    title: "G'MIC Studio",
     fields: [
       {
         key: "outputFormat",

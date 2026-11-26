@@ -553,6 +553,7 @@ export function activate(api) {
   }
 
   api.registerSettings({
+    title: "G'MIC Studio bridge",
     fields: [
       {
         key: "bridgeUrl",
