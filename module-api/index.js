@@ -487,7 +487,7 @@ export function activate(api) {
       upsertBuiltinTemplate(
         templates,
         BUILTIN_FRAME_BLUR_ID,
-        "4 vouwen + Frame (blur)",
+        "Folds and Frame",
         steps.concat([frameBlurStep()])
       );
       localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));

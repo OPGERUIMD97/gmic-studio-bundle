@@ -82,7 +82,7 @@ Sleep de scheidingslijn om de grens te verschuiven.
 
 ## De stack
 
-De stack staat rechts. Filters lopen van boven naar beneden. Hoogstens 8 stappen. Voorbeelden die er al in staan: **4 vouwen (sym)** (vier keer Page Curl) en **4 vouwen + Frame (blur)** (diezelfde vier krullen, en daarna Frame [Blur]).
+De stack staat rechts. Filters lopen van boven naar beneden. Hoogstens 8 stappen. Voorbeelden die er al in staan: **4 vouwen (sym)** (vier keer Page Curl) en **Folds and Frame** (diezelfde vier krullen, en daarna Frame [Blur]).
 
 1. Kies een filter en zet de schuiven.
 2. Klik **+ Add to empty slot**. De huidige filter én de schuiven gaan in het volgende lege vak. Bestaande stappen blijven staan.
@@ -106,7 +106,9 @@ Onder de stack, bij **G'MIC templates**:
 3. Klik een sjabloon om hem in de stack te laden.
 4. Hernoem of verwijder hem met de knoppen naast de naam.
 
-**4 vouwen (sym)** en **4 vouwen + Frame (blur)** komen bij het openen terug als ze ontbreken.
+**4 vouwen (sym)** en **Folds and Frame** komen bij het openen terug, ook als je ze hebt hernoemd of weggegooid. Een sjabloon dat je zelf hebt opgeslagen blijft staan tot je het met **×** verwijdert.
+
+Hernoemen: klik het potlood **✎** naast de naam. Er komt een veld. Een lege naam of een naam die al bestaat, wordt niet opgeslagen. Annuleren laat de oude naam staan.
 
 ## Meer foto’s
 
