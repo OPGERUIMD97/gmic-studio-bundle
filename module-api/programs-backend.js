@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio (api) — run gmic through Safelight api.programs (3.2.6+).
+ * G'MIC Studio — run gmic through Safelight api.programs (3.2.6+).
  * Catalogue and process run through api.programs.
  */
 
