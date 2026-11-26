@@ -483,7 +483,9 @@ export function activate(api) {
         var parsed = JSON.parse(rawTpl);
         if (Array.isArray(parsed)) templates = parsed;
       }
-      upsertBuiltinTemplate(templates, BUILTIN_4FOLD_ID, "4 vouwen (sym)", steps);
+      templates = templates.filter(function (t) {
+        return t && t.id !== BUILTIN_4FOLD_ID && String(t.name || "") !== "4 vouwen (sym)";
+      });
       upsertBuiltinTemplate(
         templates,
         BUILTIN_FRAME_BLUR_ID,
