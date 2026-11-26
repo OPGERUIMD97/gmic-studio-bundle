@@ -483,8 +483,13 @@ export function activate(api) {
         var parsed = JSON.parse(rawTpl);
         if (Array.isArray(parsed)) templates = parsed;
       }
-      upsertBuiltinTemplate(templates, BUILTIN_FRAME_BLUR_ID, "Frame (blur)", [frameBlurStep()]);
       upsertBuiltinTemplate(templates, BUILTIN_4FOLD_ID, "4 vouwen (sym)", steps);
+      upsertBuiltinTemplate(
+        templates,
+        BUILTIN_FRAME_BLUR_ID,
+        "4 vouwen + Frame (blur)",
+        steps.concat([frameBlurStep()])
+      );
       localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));
     } catch (e) { /* ignore */ }
     try {

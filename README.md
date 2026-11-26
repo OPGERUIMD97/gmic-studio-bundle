@@ -36,5 +36,5 @@ Favorites, the stack, templates and those settings are stored under:
 ## See also
 
 - `REQUIREMENTS.md` — Safelight and the `gmic` binary
-- `module-api/README.md` — setup notes for this build
+- `module-api/README.md` — stap-voor-stap: chips, zoom, stack en de rest
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
