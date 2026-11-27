@@ -42,7 +42,7 @@ In de lijst:
 2. Klik het filter.
 3. Zet de parameters rechts. **Reset to defaults** zet ze terug naar G'MIC.
 4. Klik **Preview**. De eerste keer kan de catalogus even duren.
-5. Klik **Apply to photo**. Safelight importeert het resultaat als nieuwe foto. **Keep EXIF**, naast die knop, kopieert camera, lens, belichting en datum mee in JPEG en PNG. TIFF blijft zoals G'MIC hem schrijft. De schakelaar staat aan en zit in de module, niet in Voorkeuren.
+5. Klik **Apply to photo**. Safelight importeert het resultaat als nieuwe foto. **Keep EXIF**, naast die knop, zet het camerarecord van de bron op de nieuwe foto: camera, lens, belichting en de oorspronkelijke opnamedatum. De schakelaar staat aan en zit in de module, niet in Voorkeuren. De oriëntatie blijft normaal, want het resultaat staat al rechtop.
 
 **■ Stop** breekt een lopende preview, Apply of batch af, en stopt `gmic`.
 

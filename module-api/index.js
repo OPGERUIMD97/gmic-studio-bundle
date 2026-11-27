@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.3
+ * G'MIC Studio — Safelight top-level module  v0.6.4
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -2029,41 +2029,125 @@ export function activate(api) {
     return ~c >>> 0;
   }
 
+  function pngExifChunk(tiff) {
+    var typed = new Uint8Array(4 + tiff.length);
+    typed.set(new TextEncoder().encode("eXIf"), 0);
+    typed.set(tiff, 4);
+    var crc = crc32(typed);
+    var chunk = new Uint8Array(12 + tiff.length);
+    chunk[0] = (tiff.length >>> 24) & 255;
+    chunk[1] = (tiff.length >>> 16) & 255;
+    chunk[2] = (tiff.length >>> 8) & 255;
+    chunk[3] = tiff.length & 255;
+    chunk.set(typed, 4);
+    chunk[8 + tiff.length] = (crc >>> 24) & 255;
+    chunk[9 + tiff.length] = (crc >>> 16) & 255;
+    chunk[10 + tiff.length] = (crc >>> 8) & 255;
+    chunk[11 + tiff.length] = crc & 255;
+    return chunk;
+  }
+
   function injectPngExif(png, tiff) {
     if (!png || png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) return png;
+    var chunk = pngExifChunk(tiff);
+    var parts = [png.subarray(0, 8)];
     var i = 8;
+    var placed = false;
     while (i + 8 <= png.length) {
       var len = (png[i] << 24) | (png[i + 1] << 16) | (png[i + 2] << 8) | png[i + 3];
-      var type = String.fromCharCode(png[i + 4], png[i + 5], png[i + 6], png[i + 7]);
-      if (type === "IEND") {
-        var typed = new Uint8Array(4 + tiff.length);
-        typed.set(new TextEncoder().encode("eXIf"), 0);
-        typed.set(tiff, 4);
-        var crc = crc32(typed);
-        var chunk = new Uint8Array(12 + tiff.length);
-        chunk[0] = (tiff.length >>> 24) & 255;
-        chunk[1] = (tiff.length >>> 16) & 255;
-        chunk[2] = (tiff.length >>> 8) & 255;
-        chunk[3] = tiff.length & 255;
-        chunk.set(typed, 4);
-        chunk[8 + tiff.length] = (crc >>> 24) & 255;
-        chunk[9 + tiff.length] = (crc >>> 16) & 255;
-        chunk[10 + tiff.length] = (crc >>> 8) & 255;
-        chunk[11 + tiff.length] = crc & 255;
-        var out = new Uint8Array(png.length + chunk.length);
-        out.set(png.subarray(0, i), 0);
-        out.set(chunk, i);
-        out.set(png.subarray(i), i + chunk.length);
-        return out;
-      }
       if (len < 0) break;
-      i += 12 + len;
+      var type = String.fromCharCode(png[i + 4], png[i + 5], png[i + 6], png[i + 7]);
+      var next = i + 12 + len;
+      if (next > png.length) break;
+      if (type === "IDAT" && !placed) {
+        parts.push(chunk);
+        placed = true;
+      }
+      if (type !== "eXIf") parts.push(png.subarray(i, next));
+      i = next;
+      if (type === "IEND") break;
     }
-    return png;
+    if (!placed) return png;
+    var size = parts.reduce(function (n, p) { return n + p.length; }, 0);
+    var out = new Uint8Array(size);
+    var at = 0;
+    parts.forEach(function (p) { out.set(p, at); at += p.length; });
+    return out;
+  }
+
+  var SKIP_EXPORT_EXIF = {
+    asShotMultipliers: 1,
+    colorTemperature: 1,
+    rawExposureBias: 1,
+    orientation: 1,
+  };
+
+  function exifForExport(photo) {
+    var src = photo && photo.exif;
+    if (!src || typeof src !== "object") return null;
+    var out = {};
+    var n = 0;
+    Object.keys(src).forEach(function (key) {
+      if (SKIP_EXPORT_EXIF[key]) return;
+      var value = src[key];
+      if (value == null || value === "") return;
+      out[key] = value;
+      n += 1;
+    });
+    return n ? out : null;
+  }
+
+  async function copyCaptureMetadataWhenSettled(pairs) {
+    var wait = pairs && pairs.length ? pairs : [];
+    var started = Date.now();
+    while (wait.length && Date.now() - started < 15000) {
+      var pending = wait.some(function (pair) {
+        var photo = pair && pair.newId ? photoRecordForId(pair.newId) : null;
+        return !!(photo && photo.metadataPending);
+      });
+      if (!pending) break;
+      await new Promise(function (resolve) { setTimeout(resolve, 200); });
+    }
+    await copyCaptureMetadata(wait);
+  }
+
+  async function copyCaptureMetadata(pairs) {
+    if (!keepExifOn() || !pairs || !pairs.length) return;
+    var storeApi = api.stores && api.stores.useCatalogStore;
+    if (!storeApi || typeof storeApi.getState !== "function") return;
+    var patched = [];
+    pairs.forEach(function (pair) {
+      if (!pair || !pair.sourceId || !pair.newId) return;
+      var source = photoRecordForId(pair.sourceId);
+      var fresh = photoRecordForId(pair.newId);
+      if (!source || !fresh) return;
+      var exif = exifForExport(source);
+      var next = Object.assign({}, fresh);
+      var changed = false;
+      if (exif) {
+        next.exif = exif;
+        changed = true;
+      }
+      if (source.dateCreated != null && source.dateCreated !== "") {
+        next.dateCreated = source.dateCreated;
+        changed = true;
+      }
+      if (changed) patched.push(next);
+    });
+    if (!patched.length) return;
+    var live = storeApi.getState();
+    try {
+      if (typeof live.relocatePhotos === "function") await live.relocatePhotos(patched);
+      else if (typeof live.updatePhoto === "function") {
+        patched.forEach(function (photo) { live.updatePhoto(photo); });
+      }
+    } catch (e) {
+      console.warn("[gmic-studio-api] keep exif", e && e.message ? e.message : e);
+    }
   }
 
   async function embedCatalogExif(blob, photo) {
-    var exif = photo && photo.exif;
+    var exif = exifForExport(photo);
     var tiff = buildCatalogExifTiff(exif);
     if (!tiff || !blob) return blob;
     var bytes = new Uint8Array(await blob.arrayBuffer());
@@ -2135,6 +2219,7 @@ export function activate(api) {
     if (preferSaveBesideSimple()) {
       var savedNames = [];
       var resolvedIds = [];
+      var metaPairs = [];
       var failBeside = [];
       for (var si = 0; si < files.length; si++) {
         var f = files[si];
@@ -2155,7 +2240,10 @@ export function activate(api) {
           var hint = normalizeSaveBesideResult(saved, f.name);
           savedNames.push(hint.name || f.name);
           var newId = await resolvePhotoIdAfterSave(hint, f.name, f.photoId);
-          if (newId) resolvedIds.push(newId);
+          if (newId) {
+            resolvedIds.push(newId);
+            metaPairs.push({ sourceId: f.photoId, newId: newId });
+          }
           console.log("[gmic-studio-api] saveBeside item", hint, "→ id", newId || "(pending)");
         } catch (e) {
           failBeside.push({ name: f.name, error: (e && e.message) || String(e) });
@@ -2183,7 +2271,10 @@ export function activate(api) {
           }
           if (openId) {
             await openImportedPhoto(openId);
-            if (resolvedIds.indexOf(openId) < 0) resolvedIds.unshift(openId);
+            if (resolvedIds.indexOf(openId) < 0) {
+              resolvedIds.unshift(openId);
+              metaPairs.push({ sourceId: files[0] && files[0].photoId, newId: openId });
+            }
           } else {
             console.warn(
               "[gmic-studio-api] saveBeside OK but catalogue id not found yet — stay on source. names=",
@@ -2191,6 +2282,7 @@ export function activate(api) {
             );
           }
         }
+        await copyCaptureMetadataWhenSettled(metaPairs);
         return {
           imported: savedNames.length,
           ids: resolvedIds,
@@ -2233,6 +2325,11 @@ export function activate(api) {
       if (importSrcId && ids.length) {
         await stackApplyResults(importSrcId, ids);
       }
+      var nameToSource = Object.create(null);
+      files.forEach(function (file) { nameToSource[file.name] = file.photoId; });
+      await copyCaptureMetadataWhenSettled(ok.map(function (row) {
+        return { sourceId: nameToSource[row.name] || importSrcId, newId: row.id };
+      }));
 
       if (openFirst && ids[0]) {
         var opened = await openImportedPhoto(ids[0]);
@@ -6184,7 +6281,7 @@ export function activate(api) {
           React.createElement(
             "label",
             {
-              title: "Copy camera, lens, exposure and date from the source photo into the new JPEG or PNG. TIFF is left as G'MIC wrote it.",
+              title: "Copy the source photo's camera, lens, exposure and captured time onto the new photo.",
               style: {
                 display: "flex",
                 alignItems: "center",
