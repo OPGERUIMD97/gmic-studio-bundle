@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.2
+ * G'MIC Studio — Safelight top-level module  v0.6.3
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -1761,6 +1761,323 @@ export function activate(api) {
     return null;
   }
 
+  var KEEP_EXIF_KEY = "com.gmic.studio.keepExif";
+
+  function keepExifOn() {
+    try {
+      var v = localStorage.getItem(KEEP_EXIF_KEY);
+      if (v == null || v === "") return true;
+      return v === "1" || v === "true";
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function le16(n) {
+    n = n & 65535;
+    return [n & 255, (n >> 8) & 255];
+  }
+
+  function le32(n) {
+    n = n >>> 0;
+    return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+  }
+
+  function leS32(n) {
+    return le32(n | 0);
+  }
+
+  function asciiExif(s) {
+    var text = String(s == null ? "" : s).replace(/\0/g, "").slice(0, 240);
+    if (!text) return null;
+    var bytes = new TextEncoder().encode(text);
+    var out = new Uint8Array(bytes.length + 1);
+    out.set(bytes, 0);
+    return out;
+  }
+
+  function dateExif(s) {
+    var t = String(s || "").trim();
+    if (!t) return null;
+    if (/^\d{4}-\d{2}-\d{2}/.test(t)) t = t.slice(0, 10).replace(/-/g, ":") + t.slice(10);
+    t = t.replace("T", " ").slice(0, 19);
+    if (t.length === 10) t += " 00:00:00";
+    if (!/^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$/.test(t)) return null;
+    return asciiExif(t);
+  }
+
+  function u32pair(num, den) {
+    var out = new Uint8Array(8);
+    out.set(le32(num), 0);
+    out.set(le32(den), 4);
+    return out;
+  }
+
+  function exposureRational(value) {
+    var sec = null;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) sec = value;
+    else {
+      var t = String(value || "").trim().replace(/s$/i, "").trim();
+      var frac = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(t);
+      if (frac) {
+        var den = Number(frac[2]);
+        if (den > 0) sec = Number(frac[1]) / den;
+      } else {
+        var n = Number(t);
+        if (Number.isFinite(n) && n > 0) sec = n;
+      }
+    }
+    if (!(sec > 0)) return null;
+    if (sec >= 1) return u32pair(Math.round(sec * 1000), 1000);
+    var d = Math.max(1, Math.round(1 / sec));
+    return u32pair(1, d);
+  }
+
+  function fNumberRational(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return u32pair(Math.round(n * 100), 100);
+  }
+
+  function evRational(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    var num = Math.round(n * 1000);
+    var out = new Uint8Array(8);
+    out.set(leS32(num), 0);
+    out.set(leS32(1000), 4);
+    return out;
+  }
+
+  function dmsRational(abs) {
+    var deg = Math.floor(abs);
+    var minutesFull = (abs - deg) * 60;
+    var min = Math.floor(minutesFull);
+    var secThousand = Math.round((minutesFull - min) * 60 * 1000);
+    if (secThousand >= 60000) {
+      secThousand -= 60000;
+      min += 1;
+    }
+    if (min >= 60) {
+      min -= 60;
+      deg += 1;
+    }
+    var out = new Uint8Array(24);
+    out.set(u32pair(deg, 1), 0);
+    out.set(u32pair(min, 1), 8);
+    out.set(u32pair(secThousand, 1000), 16);
+    return out;
+  }
+
+  function exifEntry(tag, type, count, payload) {
+    return { tag: tag, type: type, count: count, payload: payload };
+  }
+
+  function buildCatalogExifTiff(exif) {
+    if (!exif || typeof exif !== "object") return null;
+    var ifd0 = [];
+    var exifIfd = [];
+    function addAscii(list, tag, value) {
+      var payload = asciiExif(value);
+      if (!payload) return;
+      list.push(exifEntry(tag, 2, payload.length, payload));
+    }
+    addAscii(ifd0, 0x010f, exif.cameraMake);
+    addAscii(ifd0, 0x0110, exif.cameraModel);
+    addAscii(ifd0, 0x010e, exif.imageDescription);
+    addAscii(ifd0, 0x0131, exif.software);
+    addAscii(ifd0, 0x013b, exif.artist);
+    addAscii(ifd0, 0x8298, exif.copyright);
+    var when = dateExif(exif.dateTimeOriginal);
+    if (when) {
+      ifd0.push(exifEntry(0x0132, 2, when.length, when));
+      exifIfd.push(exifEntry(0x9003, 2, when.length, when));
+    }
+    if (typeof exif.orientation === "number" && exif.orientation >= 1 && exif.orientation <= 8) {
+      var orient = new Uint8Array(2);
+      orient.set(le16(exif.orientation), 0);
+      ifd0.push(exifEntry(0x0112, 3, 1, orient));
+    }
+    addAscii(exifIfd, 0x9291, exif.subSecTimeOriginal);
+    addAscii(exifIfd, 0xa431, exif.bodySerial);
+    addAscii(exifIfd, 0xa433, exif.lensMake);
+    addAscii(exifIfd, 0xa434, exif.lens);
+    addAscii(exifIfd, 0xa435, exif.lensSerial);
+    var exposure = exposureRational(exif.shutterSpeed);
+    if (exposure) exifIfd.push(exifEntry(0x829a, 5, 1, exposure));
+    var aperture = fNumberRational(exif.aperture);
+    if (aperture) exifIfd.push(exifEntry(0x829d, 5, 1, aperture));
+    if (typeof exif.iso === "number" && exif.iso > 0) {
+      var iso = new Uint8Array(2);
+      iso.set(le16(Math.round(exif.iso)), 0);
+      exifIfd.push(exifEntry(0x8827, 3, 1, iso));
+    }
+    var focal = fNumberRational(exif.focalLength);
+    if (focal) exifIfd.push(exifEntry(0x920a, 5, 1, focal));
+    if (typeof exif.focalLength35mm === "number" && exif.focalLength35mm > 0) {
+      var fl35 = new Uint8Array(2);
+      fl35.set(le16(Math.round(exif.focalLength35mm)), 0);
+      exifIfd.push(exifEntry(0xa405, 3, 1, fl35));
+    }
+    if (typeof exif.exposureCompensation === "number" && Number.isFinite(exif.exposureCompensation)) {
+      exifIfd.push(exifEntry(0x9204, 10, 1, evRational(exif.exposureCompensation)));
+    }
+    var gps = [];
+    if (typeof exif.gpsLatitude === "number" && typeof exif.gpsLongitude === "number" &&
+        Number.isFinite(exif.gpsLatitude) && Number.isFinite(exif.gpsLongitude)) {
+      var ver = new Uint8Array([2, 3, 0, 0]);
+      gps.push(exifEntry(0x0000, 1, 4, ver));
+      gps.push(exifEntry(0x0001, 2, 2, asciiExif(exif.gpsLatitude >= 0 ? "N" : "S")));
+      gps.push(exifEntry(0x0002, 5, 3, dmsRational(Math.abs(exif.gpsLatitude))));
+      gps.push(exifEntry(0x0003, 2, 2, asciiExif(exif.gpsLongitude >= 0 ? "E" : "W")));
+      gps.push(exifEntry(0x0004, 5, 3, dmsRational(Math.abs(exif.gpsLongitude))));
+      if (typeof exif.gpsAltitude === "number" && Number.isFinite(exif.gpsAltitude)) {
+        var altRef = new Uint8Array([exif.gpsAltitude < 0 ? 1 : 0]);
+        gps.push(exifEntry(0x0005, 1, 1, altRef));
+        gps.push(exifEntry(0x0006, 5, 1, u32pair(Math.round(Math.abs(exif.gpsAltitude) * 100), 100)));
+      }
+    }
+    if (!ifd0.length && !exifIfd.length && !gps.length) return null;
+    if (exifIfd.length) ifd0.push(exifEntry(0x8769, 4, 1, new Uint8Array(4)));
+    if (gps.length) ifd0.push(exifEntry(0x8825, 4, 1, new Uint8Array(4)));
+    ifd0.sort(function (a, b) { return a.tag - b.tag; });
+    exifIfd.sort(function (a, b) { return a.tag - b.tag; });
+    gps.sort(function (a, b) { return a.tag - b.tag; });
+
+    function ifdBytes(count) { return 2 + count * 12 + 4; }
+    var ifd0At = 8;
+    var exifAt = ifd0At + ifdBytes(ifd0.length);
+    var gpsAt = exifAt + (exifIfd.length ? ifdBytes(exifIfd.length) : 0);
+    var dataAt = gpsAt + (gps.length ? ifdBytes(gps.length) : 0);
+    var blobs = [];
+    function take(payload) {
+      if (payload.length <= 4) {
+        var inline = new Uint8Array(4);
+        inline.set(payload, 0);
+        return inline;
+      }
+      var at = dataAt;
+      blobs.push(payload);
+      dataAt += payload.length;
+      if (payload.length % 2) {
+        blobs.push(new Uint8Array(1));
+        dataAt += 1;
+      }
+      var ptr = new Uint8Array(4);
+      ptr.set(le32(at), 0);
+      return ptr;
+    }
+    function writeIfd(entries, next) {
+      var out = new Uint8Array(ifdBytes(entries.length));
+      out.set(le16(entries.length), 0);
+      entries.forEach(function (entry, i) {
+        var value = entry.payload.length <= 4 ? null : null;
+        var slot = new Uint8Array(12);
+        slot.set(le16(entry.tag), 0);
+        slot.set(le16(entry.type), 2);
+        slot.set(le32(entry.count), 4);
+        if (entry.tag === 0x8769) slot.set(le32(exifAt), 8);
+        else if (entry.tag === 0x8825) slot.set(le32(gpsAt), 8);
+        else slot.set(take(entry.payload), 8);
+        void value;
+        out.set(slot, 2 + i * 12);
+      });
+      out.set(le32(next || 0), 2 + entries.length * 12);
+      return out;
+    }
+    var header = new Uint8Array(8);
+    header.set(new TextEncoder().encode("II"), 0);
+    header.set(le16(42), 2);
+    header.set(le32(ifd0At), 4);
+    var parts = [header, writeIfd(ifd0, 0)];
+    if (exifIfd.length) parts.push(writeIfd(exifIfd, 0));
+    if (gps.length) parts.push(writeIfd(gps, 0));
+    blobs.forEach(function (b) { parts.push(b); });
+    var size = parts.reduce(function (n, p) { return n + p.length; }, 0);
+    var tiff = new Uint8Array(size);
+    var at = 0;
+    parts.forEach(function (p) { tiff.set(p, at); at += p.length; });
+    return tiff;
+  }
+
+  function injectJpegExif(jpeg, tiff) {
+    if (!jpeg || jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return jpeg;
+    var header = new TextEncoder().encode("Exif\0\0");
+    var payloadLen = header.length + tiff.length;
+    if (payloadLen + 2 > 65535) return jpeg;
+    var seg = new Uint8Array(4 + payloadLen);
+    seg[0] = 0xff;
+    seg[1] = 0xe1;
+    seg[2] = (payloadLen + 2) >> 8;
+    seg[3] = (payloadLen + 2) & 255;
+    seg.set(header, 4);
+    seg.set(tiff, 4 + header.length);
+    var out = new Uint8Array(jpeg.length + seg.length);
+    out[0] = 0xff;
+    out[1] = 0xd8;
+    out.set(seg, 2);
+    out.set(jpeg.subarray(2), 2 + seg.length);
+    return out;
+  }
+
+  function crc32(bytes) {
+    var c = ~0;
+    for (var i = 0; i < bytes.length; i++) {
+      c ^= bytes[i];
+      for (var k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    return ~c >>> 0;
+  }
+
+  function injectPngExif(png, tiff) {
+    if (!png || png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) return png;
+    var i = 8;
+    while (i + 8 <= png.length) {
+      var len = (png[i] << 24) | (png[i + 1] << 16) | (png[i + 2] << 8) | png[i + 3];
+      var type = String.fromCharCode(png[i + 4], png[i + 5], png[i + 6], png[i + 7]);
+      if (type === "IEND") {
+        var typed = new Uint8Array(4 + tiff.length);
+        typed.set(new TextEncoder().encode("eXIf"), 0);
+        typed.set(tiff, 4);
+        var crc = crc32(typed);
+        var chunk = new Uint8Array(12 + tiff.length);
+        chunk[0] = (tiff.length >>> 24) & 255;
+        chunk[1] = (tiff.length >>> 16) & 255;
+        chunk[2] = (tiff.length >>> 8) & 255;
+        chunk[3] = tiff.length & 255;
+        chunk.set(typed, 4);
+        chunk[8 + tiff.length] = (crc >>> 24) & 255;
+        chunk[9 + tiff.length] = (crc >>> 16) & 255;
+        chunk[10 + tiff.length] = (crc >>> 8) & 255;
+        chunk[11 + tiff.length] = crc & 255;
+        var out = new Uint8Array(png.length + chunk.length);
+        out.set(png.subarray(0, i), 0);
+        out.set(chunk, i);
+        out.set(png.subarray(i), i + chunk.length);
+        return out;
+      }
+      if (len < 0) break;
+      i += 12 + len;
+    }
+    return png;
+  }
+
+  async function embedCatalogExif(blob, photo) {
+    var exif = photo && photo.exif;
+    var tiff = buildCatalogExifTiff(exif);
+    if (!tiff || !blob) return blob;
+    var bytes = new Uint8Array(await blob.arrayBuffer());
+    var mime = String(blob.type || "");
+    var next = bytes;
+    if (mime.indexOf("jpeg") >= 0 || mime.indexOf("jpg") >= 0 || (bytes[0] === 0xff && bytes[1] === 0xd8)) {
+      next = injectJpegExif(bytes, tiff);
+    } else if (mime.indexOf("png") >= 0 || bytes[0] === 0x89) {
+      next = injectPngExif(bytes, tiff);
+    }
+    if (!next || next === bytes) return blob;
+    return new Blob([next], { type: blob.type || (bytes[0] === 0x89 ? "image/png" : "image/jpeg") });
+  }
+
   /**
    * Import Apply outputs into the catalogue.
    * @param {Array} blobsAndNames
@@ -1804,6 +2121,12 @@ export function activate(api) {
     }
 
     var files = blobsAndNames.map(fileMeta);
+    if (keepExifOn()) {
+      for (var ex = 0; ex < files.length; ex++) {
+        var srcPhoto = files[ex].photoId ? photoRecordForId(files[ex].photoId) : null;
+        files[ex].data = await embedCatalogExif(files[ex].data, srcPhoto);
+      }
+    }
 
     // Settings-driven path:
     // - same folder + default template → saveBeside (Anthony `{source}_gmic.ext`, no rename)
@@ -2571,6 +2894,7 @@ export function activate(api) {
     const [stackEditSlotId, setStackEditSlotId] = useState(null);
     const [stackTemplates, setStackTemplates] = useState(function () { return loadStackTemplates(); });
     const [templateName, setTemplateName] = useState("");
+    const [keepExif, setKeepExif] = useState(function () { return keepExifOn(); });
     const [layerOffer, setLayerOffer] = useState(null);
     const [layersPresent, setLayersPresent] = useState(imageLayersActive);
     useEffect(function () {
@@ -5856,6 +6180,30 @@ export function activate(api) {
                     ? "Apply to main (" + applyCount + ")"
                     : "Apply to selection (" + applyCount + ")")
               : "Apply to selection"
+          ),
+          React.createElement(
+            "label",
+            {
+              title: "Copy camera, lens, exposure and date from the source photo into the new JPEG or PNG. TIFF is left as G'MIC wrote it.",
+              style: {
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                color: T.text,
+                userSelect: "none",
+              },
+            },
+            React.createElement("input", {
+              type: "checkbox",
+              checked: keepExif,
+              onChange: function (e) {
+                var on = !!e.target.checked;
+                setKeepExif(on);
+                try { localStorage.setItem(KEEP_EXIF_KEY, on ? "1" : "0"); } catch (err) { /* ignore */ }
+              },
+            }),
+            "Keep EXIF"
           ),
           React.createElement(
             UiButton,
