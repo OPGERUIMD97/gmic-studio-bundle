@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.4
+ * G'MIC Studio — Safelight top-level module  v0.6.5
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -1185,6 +1185,9 @@ export function activate(api) {
   /** True when the UI is in Develop (live edits). Otherwise treat as Library. */
   function isDevelopModule() {
     try {
+      if (api.navigation && typeof api.navigation.current === "function") {
+        return api.navigation.current() === "develop";
+      }
       var ui = (api.stores && (api.stores.useUIStore || api.stores.ui)) || null;
       if (!ui) return false;
       var st = typeof ui.getState === "function" ? ui.getState() : ui;
@@ -6340,6 +6343,7 @@ export function activate(api) {
     api.registerPanel({
       id: "com.gmic.studio.api.panel",
       title: "G'MIC Studio",
+      modules: ["library", "develop", "gmic-studio-api"],
       component: function GmicPanel() {
         return React.createElement(
           "div",
@@ -6359,6 +6363,7 @@ export function activate(api) {
           )
         );
       },
+      modules: ["library", "develop", "gmic-studio-api"],
       defaultDock: { module: "develop", direction: "right", width: 240 },
     });
   }

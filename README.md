@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates and batch apply.
-Author: **Mc5** · Version **0.6.4** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.5** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
