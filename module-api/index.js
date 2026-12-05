@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.5
+ * G'MIC Studio — Safelight top-level module  v0.6.6
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -42,6 +42,42 @@ import { createProgramsBackend } from "./programs-backend.js";
 export function activate(api) {
   const React = api.react;
   const { useState, useEffect, useMemo, useRef } = React;
+
+  function DraftNumber({ value, min, max, step, onChange, style, onFocus }) {
+    const [text, setText] = useState(null);
+    const shown = text == null ? String(value) : text;
+    function commit(raw) {
+      const cleaned = String(raw).trim().replace(",", ".");
+      if (cleaned === "" || cleaned === "-" || cleaned === "." || cleaned === "-.") {
+        setText(null);
+        return;
+      }
+      let n = Number(cleaned);
+      if (!Number.isFinite(n)) { setText(null); return; }
+      if (typeof min === "number") n = Math.max(min, n);
+      if (typeof max === "number") n = Math.min(max, n);
+      if (typeof step === "number" && step > 0) {
+        const base = typeof min === "number" ? min : 0;
+        const decimals = (String(step).split(".")[1] || "").length;
+        n = Number((Math.round((n - base) / step) * step + base).toFixed(decimals));
+        if (typeof min === "number") n = Math.max(min, n);
+        if (typeof max === "number") n = Math.min(max, n);
+      }
+      setText(null);
+      if (n !== Number(value)) onChange(n);
+    }
+    return React.createElement("input", {
+      type: "text", inputMode: "decimal", autoComplete: "off", spellCheck: false,
+      style, value: shown,
+      onFocus: (e) => { setText(String(value)); if (onFocus) onFocus(e); },
+      onChange: (e) => setText(e.target.value),
+      onBlur: (e) => commit(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") { setText(null); e.currentTarget.blur(); }
+      },
+    });
+  }
 
   const MEMORY_KEY = "com.gmic.studio.filterMemory";
   const GRID_KEY = "com.gmic.studio.previewGrid";
@@ -2750,14 +2786,13 @@ export function activate(api) {
           "div",
           { style: { display: "flex", gap: 6, alignItems: "center" } },
           [0, 1].map(function (i) {
-            return React.createElement("input", {
+            return React.createElement(DraftNumber, {
               key: i,
-              type: "number",
               step: 0.1,
               min: 0,
               max: 100,
               value: i === 0 ? xy.x : xy.y,
-              onChange: function (e) { setXY(i, Number(e.target.value)); },
+              onChange: function (n) { setXY(i, n); },
               onFocus: function () { if (props.onActivate) props.onActivate(); },
               style: Object.assign({}, inputStyle, {
                 width: 70,
