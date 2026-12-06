@@ -4,6 +4,14 @@
  */
 
 const COMMAND_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const BLOCKED_COMMANDS = { sh: true, exec: true, exec_out: true, shell: true, system: true, xterm: true };
+
+function commandAllowed(command) {
+  if (!COMMAND_RE.test(command)) return false;
+  if (command.charAt(0) === "_") return false;
+  if (BLOCKED_COMMANDS[command]) return false;
+  return true;
+}
 const NUMERIC_LIST_RE = /^-?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?(,-?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?)*$/i;
 const SAFE_TEXT_RE = /^[\p{L}\p{N} _.,:%#()+\-\/@!?^*=~]*$/u;
 const ALLOWED_EXT = new Set(["png", "tif", "tiff", "jpg", "jpeg"]);
@@ -57,8 +65,8 @@ function buildArgToken(args) {
     }
     if (typeof a === "boolean") return a ? "1" : "0";
     var s = String(a == null ? "" : a);
-    if (NUMERIC_LIST_RE.test(s)) return s;
-    s = s.replace(/\s+/g, "");
+    var compact = s.replace(/\s+/g, "");
+    if (compact && NUMERIC_LIST_RE.test(compact)) return compact;
     if (s.length > 512 || !SAFE_TEXT_RE.test(s)) {
       throw new Error("Argument " + i + " contains characters that are not allowed");
     }
@@ -186,7 +194,7 @@ function normalizeCatalogue(raw) {
     for (var i = 0; i < list.length; i++) {
       var f = list[i] || {};
       var command = String(f.command || "").trim();
-      if (!command || command === "_none_" || !COMMAND_RE.test(command)) continue;
+      if (!command || command === "_none_" || !commandAllowed(command)) continue;
       var name = cleanText(f.name || command) || command;
       var id = catPath + "/" + name;
       if (seen[id]) id = id + " (" + command + ")";
@@ -647,7 +655,7 @@ export function createProgramsBackend(api, helpers) {
 
   async function processBlobWithCommand(inputBlob, filter, values, signal, inputBlob2, opts) {
     opts = opts || {};
-    if (!filter || !COMMAND_RE.test(filter.command)) {
+    if (!filter || !commandAllowed(filter.command)) {
       throw new Error("Invalid filter command");
     }
     var args = buildArgs(filter, values);

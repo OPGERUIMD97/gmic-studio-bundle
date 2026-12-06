@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.6
+ * G'MIC Studio — Safelight top-level module  v0.6.7
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -422,8 +422,6 @@ export function activate(api) {
 
   /** Symmetric 4-corner Page Curl (mirrored fold tips, same radius). */
   var BUILTIN_4FOLD_ID = "builtin_4_vouwen_sym";
-  var BUILTIN_4FOLD_SEED_KEY = "com.gmic.studio.builtinStackSeed";
-  var BUILTIN_4FOLD_SEED_VER = "4curl-sym-v1";
 
   function pageCurlCornerStep(corner, x, y, radius) {
     return normalizeStackStep({
@@ -529,17 +527,6 @@ export function activate(api) {
         steps.concat([frameBlurStep()])
       );
       localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));
-    } catch (e) { /* ignore */ }
-    try {
-      if (localStorage.getItem(BUILTIN_4FOLD_SEED_KEY) !== BUILTIN_4FOLD_SEED_VER) {
-        localStorage.setItem(
-          FILTER_STACK_KEY,
-          JSON.stringify(steps.map(function (s) {
-            return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
-          }))
-        );
-        localStorage.setItem(BUILTIN_4FOLD_SEED_KEY, BUILTIN_4FOLD_SEED_VER);
-      }
     } catch (e) { /* ignore */ }
   }
 
@@ -1413,6 +1400,7 @@ export function activate(api) {
     var label = photoLabelQuick(photoId);
     var photo = photoRecordForId(photoId);
     if (!photo) throw new Error("Photo not found: " + label);
+    if (photo.missing) throw new Error("The original file is missing");
 
     var errors = [];
 
@@ -1647,7 +1635,7 @@ export function activate(api) {
 
       var active = getActivePhotoId();
       console.log("[gmic-studio-api] openImportedPhoto done · active=", active || "(none)", active === id ? "✓" : "≠ target");
-      return active === id || true;
+      return active === id;
     } catch (e) {
       console.warn("[gmic-studio-api] open after import failed", e);
       return false;
@@ -1731,56 +1719,8 @@ export function activate(api) {
     return { id: null, name: fallbackName || null };
   }
 
-  /**
-   * Fallback when saveBeside returns no usable name: newest sibling in the same
-   * folder whose filename looks like a G'MIC output (contains "gmic").
-   */
-  function findRecentGmicSiblingId(sourcePhotoId, excludeIds) {
-    var src = sourcePhotoId ? photoRecordForId(sourcePhotoId) : null;
-    if (!src) return null;
-    var srcFolder = "";
-    if (typeof src.folder === "string") srcFolder = normalizeProjectFolder(src.folder);
-    else if (typeof src.relPath === "string" && src.relPath.indexOf("/") >= 0) {
-      srcFolder = normalizeProjectFolder(src.relPath.split("/").slice(0, -1).join("/"));
-    }
-    var skip = Object.create(null);
-    skip[String(src.id)] = true;
-    (excludeIds || []).forEach(function (id) { skip[String(id)] = true; });
-
-    var st = getCatalogState();
-    var lists = [];
-    if (st) {
-      if (Array.isArray(st.photos)) lists.push(st.photos);
-      if (Array.isArray(st.allPhotos)) lists.push(st.allPhotos);
-    }
-    var best = null;
-    var bestTs = -1;
-    for (var L = 0; L < lists.length; L++) {
-      var list = lists[L];
-      for (var i = 0; i < list.length; i++) {
-        var p = list[i];
-        if (!p || !p.id || skip[String(p.id)]) continue;
-        var key = photoNameKey(p);
-        if (!/gmic/i.test(key)) continue;
-        var folder = "";
-        if (typeof p.folder === "string") folder = normalizeProjectFolder(p.folder);
-        else if (typeof p.relPath === "string" && p.relPath.indexOf("/") >= 0) {
-          folder = normalizeProjectFolder(p.relPath.split("/").slice(0, -1).join("/"));
-        }
-        if (folder !== srcFolder) continue;
-        var ts = Number(p.importedAt || p.addedAt || p.mtimeMs || p.modifiedAt || p.createdAt || 0);
-        if (!Number.isFinite(ts)) ts = 0;
-        if (ts >= bestTs) {
-          bestTs = ts;
-          best = String(p.id);
-        }
-      }
-    }
-    return best;
-  }
-
-  /** Poll catalogue briefly — saveBeside may index after return. */
-  async function resolvePhotoIdAfterSave(hint, fallbackName, sourcePhotoId) {
+  /** Poll catalogue briefly — saveBeside may index after return. Match the saved filename only. */
+  async function resolvePhotoIdAfterSave(hint, fallbackName) {
     if (hint && hint.id) return hint.id;
     var names = [];
     if (hint && hint.name) names.push(hint.name);
@@ -1791,10 +1731,6 @@ export function activate(api) {
       for (var n = 0; n < names.length; n++) {
         var id = findPhotoIdByFilename(names[n]);
         if (id) return id;
-      }
-      if (sourcePhotoId) {
-        var sib = findRecentGmicSiblingId(sourcePhotoId, hint && hint.id ? [hint.id] : []);
-        if (sib) return sib;
       }
     }
     return null;
@@ -3029,6 +2965,8 @@ export function activate(api) {
     const [stackEditSlotId, setStackEditSlotId] = useState(null);
     const [stackTemplates, setStackTemplates] = useState(function () { return loadStackTemplates(); });
     const [templateName, setTemplateName] = useState("");
+    const [renameTplId, setRenameTplId] = useState(null);
+    const [renameDraft, setRenameDraft] = useState("");
     const [keepExif, setKeepExif] = useState(function () { return keepExifOn(); });
     const [layerOffer, setLayerOffer] = useState(null);
     const [layersPresent, setLayersPresent] = useState(imageLayersActive);
@@ -3907,17 +3845,20 @@ export function activate(api) {
       });
     }
 
-    function renameStackTemplate(tplId) {
-      var tpl = stackTemplates.find(function (t) { return t && t.id === tplId; });
-      if (!tpl) return;
-      var nextName = "";
-      try {
-        nextName = window.prompt("Rename G'MIC template", tpl.name || "");
-      } catch (e) {
-        return;
-      }
-      if (nextName == null) return;
-      nextName = String(nextName).trim().slice(0, 80);
+    function beginRenameStackTemplate(tpl) {
+      if (!tpl || !tpl.id) return;
+      setRenameTplId(tpl.id);
+      setRenameDraft(tpl.name || "");
+    }
+
+    function cancelRenameStackTemplate() {
+      setRenameTplId(null);
+    }
+
+    function commitRenameStackTemplate() {
+      var tplId = renameTplId;
+      var nextName = String(renameDraft || "").trim().slice(0, 80);
+      if (!tplId) return;
       if (!nextName) {
         setStatus("Template name cannot be empty");
         return;
@@ -3938,6 +3879,7 @@ export function activate(api) {
         saveStackTemplates(next);
         return next;
       });
+      setRenameTplId(null);
       setStatus("Renamed template · " + nextName);
     }
 
@@ -3950,9 +3892,12 @@ export function activate(api) {
       var bitDepth = pipeOpts.bitDepth != null ? pipeOpts.bitDepth : 8;
       var keepAll = !!pipeOpts.keepAll;
       var statusPrefix = pipeOpts.statusPrefix || "";
-      var filter = selectedRef.current;
-      var vals = valuesRef.current;
-      var stackSteps = enabledStackSteps(filterStackRef.current);
+      var filter = Object.prototype.hasOwnProperty.call(pipeOpts, "filter")
+        ? pipeOpts.filter
+        : selectedRef.current;
+      var vals = pipeOpts.values != null ? pipeOpts.values : valuesRef.current;
+      var stackSource = pipeOpts.filterStack != null ? pipeOpts.filterStack : filterStackRef.current;
+      var stackSteps = enabledStackSteps(stackSource);
       var useStack = stackSteps.length >= 1;
       if (!useStack && !filter) {
         throw new Error("No filter or stack to run");
@@ -4293,11 +4238,16 @@ export function activate(api) {
       busyRef.current = true;
       var ok = 0;
       var fail = 0;
+      var missing = 0;
       var imported = 0;
+      var importFailed = 0;
       var pendingImports = [];
       var lastOpenId = null;
       var label =
         useStack ? stackFilterLabel(stackSteps) : (selected && selected.name) || "gmic";
+      var frozenValues = JSON.parse(JSON.stringify(valuesRef.current || {}));
+      var frozenStack = JSON.parse(JSON.stringify(filterStackRef.current || []));
+      var frozenFilter = selectedRef.current;
       try {
         var sharedBack = null;
         if (useLayer2 && backId) {
@@ -4323,6 +4273,9 @@ export function activate(api) {
               bitDepth: batchDepth,
               keepAll: true,
               statusPrefix: "Batch " + (i + 1) + "/" + ids.length,
+              values: frozenValues,
+              filterStack: frozenStack,
+              filter: frozenFilter,
             });
             var outBlobs = pipe.blobs || [];
             if (outBlobs[0]) showPreview(outBlobs[0], "filter");
@@ -4335,7 +4288,8 @@ export function activate(api) {
             ok++;
           } catch (err) {
             if (isAbort(err)) break;
-            fail++;
+            if (/original file is missing/i.test(String(err && err.message || ""))) missing++;
+            else fail++;
             console.warn("[gmic-studio-api] batch item failed", ids[i], err);
           }
         }
@@ -4344,6 +4298,7 @@ export function activate(api) {
           setStatus(
             "Batch stopped · " + ok + " rendered" +
               (fail ? ", " + fail + " failed" : "") +
+              (missing ? ", " + missing + " skipped (original missing)" : "") +
               " · nothing imported yet"
           );
           return;
@@ -4355,22 +4310,29 @@ export function activate(api) {
           if (ac.signal.aborted) break;
           var item = pendingImports[j];
           setStatus("Importing " + (j + 1) + "/" + pendingImports.length + "…");
-          var r = await importResults(
-            item.blobs.map(function (b, pi) {
-              return {
-                blob: b,
-                photoId: item.photoId,
-                filterName: item.filterName,
-                seq: item.seq,
-                part: item.blobs.length > 1 ? pi + 1 : undefined,
-                ext: outCfgBatch.ext,
-                mime: outCfgBatch.mime,
-              };
-            }),
-            { open: false }
-          );
-          imported += r.imported || r.downloaded || 0;
-          if (r.ids && r.ids[0]) lastOpenId = r.ids[0];
+          try {
+            var r = await importResults(
+              item.blobs.map(function (b, pi) {
+                return {
+                  blob: b,
+                  photoId: item.photoId,
+                  filterName: item.filterName,
+                  seq: item.seq,
+                  part: item.blobs.length > 1 ? pi + 1 : undefined,
+                  ext: outCfgBatch.ext,
+                  mime: outCfgBatch.mime,
+                };
+              }),
+              { open: false }
+            );
+            imported += r.imported || r.downloaded || 0;
+            if (r.errors && r.errors.length) importFailed += r.errors.length;
+            if (r.ids && r.ids[0]) lastOpenId = r.ids[0];
+          } catch (err) {
+            if (isAbort(err) || ac.signal.aborted) break;
+            importFailed++;
+            console.warn("[gmic-studio-api] batch import failed", item.photoId, err);
+          }
         }
 
         // Phase 3: only now jump to Library/Develop (after the full batch).
@@ -4383,6 +4345,8 @@ export function activate(api) {
         setStatus(
           (stopped ? "Batch stopped · " : "Batch done · ") + ok + " ok" +
           (fail ? ", " + fail + " failed" : "") +
+          (missing ? ", " + missing + " skipped (original missing)" : "") +
+          (importFailed ? ", " + importFailed + " import failed" : "") +
           (imported ? " · imported " + imported : "") +
           (useStack ? " · stack" : "") +
           (useLayer2 ? " · back layer not applied" : "")
@@ -6174,7 +6138,19 @@ export function activate(api) {
                         key: tpl.id,
                         style: { display: "flex", alignItems: "center", gap: 4 },
                       },
-                      React.createElement(
+                      renameTplId === tpl.id
+                        ? React.createElement("input", {
+                            value: renameDraft,
+                            autoFocus: true,
+                            disabled: busy,
+                            onChange: function (e) { setRenameDraft(e.target.value); },
+                            onKeyDown: function (e) {
+                              if (e.key === "Enter") { e.preventDefault(); commitRenameStackTemplate(); }
+                              if (e.key === "Escape") { e.preventDefault(); cancelRenameStackTemplate(); }
+                            },
+                            style: { flex: 1, minWidth: 0, fontSize: 11 },
+                          })
+                        : React.createElement(
                         "button",
                         {
                           type: "button",
@@ -6197,17 +6173,40 @@ export function activate(api) {
                         },
                         tpl.name + " (" + ((tpl.steps && tpl.steps.length) || 0) + ")"
                       ),
-                      React.createElement(
+                      renameTplId === tpl.id
+                        ? React.createElement(
+                          "button",
+                          {
+                            type: "button",
+                            disabled: busy,
+                            onClick: commitRenameStackTemplate,
+                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.text, padding: 0, fontSize: 11 },
+                          },
+                          "Save"
+                        )
+                        : React.createElement(
                         "button",
                         {
                           type: "button",
                           disabled: busy,
                           title: "Rename template",
-                          onClick: function () { renameStackTemplate(tpl.id); },
+                          onClick: function () { beginRenameStackTemplate(tpl); },
                           style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
                         },
                         "✎"
                       ),
+                      renameTplId === tpl.id
+                        ? React.createElement(
+                          "button",
+                          {
+                            type: "button",
+                            disabled: busy,
+                            onClick: cancelRenameStackTemplate,
+                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                          },
+                          "Cancel"
+                        )
+                        : null,
                       React.createElement(
                         "button",
                         {
@@ -6405,18 +6404,11 @@ export function activate(api) {
 
   // Terminal verb for this API build — never steal Anthony's `gmic` or bridge `gmic-studio`.
   if (api.commands && typeof api.commands.register === "function") {
-    var cmdName = "gmic-studio-api";
-    try {
-      var listed = typeof api.commands.list === "function" ? api.commands.list() : [];
-      var gmicTaken = (listed || []).some(function (c) { return c && c.name === "gmic"; });
-      if (!gmicTaken) cmdName = "gmic";
-    } catch (e) { /* keep gmic-studio */ }
-
     api.commands.register({
-      name: cmdName,
+      name: "gmic-studio-api",
       summary: "G'MIC Studio: status / filter list via api.programs",
-      usage: [cmdName + " status", cmdName + " filters [search]"],
-      examples: [cmdName + " status", cmdName + " filters sharpen"],
+      usage: ["gmic-studio-api" + " status", "gmic-studio-api" + " filters [search]"],
+      examples: ["gmic-studio-api" + " status", "gmic-studio-api" + " filters sharpen"],
       subcommands: [
         { name: "status", summary: "gmic program and catalogue" },
         { name: "filters", summary: "List catalogue filters (optional search words)" },
@@ -6425,7 +6417,7 @@ export function activate(api) {
         var words = (ctx.words || []).map(function (w) { return String(w); });
         var sub = (words[0] || "status").toLowerCase();
         if (sub === "help" || sub === "--help" || sub === "-h") {
-          if (ctx.print) ctx.print(cmdName + " status | " + cmdName + " filters [search]");
+          if (ctx.print) ctx.print("gmic-studio-api" + " status | " + "gmic-studio-api" + " filters [search]");
           return;
         }
         if (sub === "status") {
@@ -6470,7 +6462,7 @@ export function activate(api) {
         }
       },
     });
-    console.log("[gmic-studio-api] Terminal command registered:", cmdName);
+    console.log("[gmic-studio-api] Terminal command registered:", "gmic-studio-api");
   } else {
     console.log("[gmic-studio-api] Terminal: api.commands missing");
   }
