@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.7
+ * G'MIC Studio — Safelight top-level module  v0.6.8
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates and prefs stay on the
@@ -635,6 +635,8 @@ export function activate(api) {
         ],
         description:
           "JPEG is always 8-bit. PNG and TIFF Apply use 16-bit when possible.",
+        hint:
+          "Basic setting is JPEG. That keeps Apply at 8-bit. PNG and TIFF run Apply at 16-bit and are much slower on a full-size photo, especially with a stack of filters. There is no reset button: choose JPEG to go back.",
       },
       {
         key: "outputQuality",
@@ -645,6 +647,7 @@ export function activate(api) {
         max: 100,
         step: 1,
         description: "Only used when Output format is JPEG.",
+        hint: "Only used when Output format is JPEG. Basic setting is 100.",
       },
       {
         key: "outputNameTemplate",
@@ -654,6 +657,8 @@ export function activate(api) {
         description:
           "Tokens: {name}, {filter}, {stamp}, {date}, {time}, {id}, {seq}. " +
           "Default + “same folder” → saveBeside (`{name}_gmic`). Custom → importFiles.",
+        hint:
+          "Basic setting is {name}_gmic_{filter}. Tokens: {name}, {filter}, {stamp}, {date}, {time}, {id}, {seq}.",
       },
       {
         key: "outputLocation",
@@ -667,6 +672,7 @@ export function activate(api) {
         ],
         description:
           "Same folder and the default template use saveBeside. Another folder or a custom name uses importFiles. Stacking either way.",
+        hint: "Basic setting is the same folder as the original.",
       },
       {
         key: "outputSubfolderName",
@@ -674,6 +680,7 @@ export function activate(api) {
         type: "string",
         default: "GMIC",
         description: "Folder name when Save applied images to is the GMIC subfolder.",
+        hint: "Basic setting is GMIC. Used when Save applied images to is the GMIC subfolder.",
       },
       {
         key: "importKeywords",
@@ -682,6 +689,7 @@ export function activate(api) {
         default: "gmic, gmic-studio",
         description:
           "Comma-separated keywords on Apply. Leave empty for none.",
+        hint: "Basic setting is gmic, gmic-studio. Comma-separated. Leave empty for none.",
       },
       {
         key: "autoStackResults",
@@ -689,6 +697,7 @@ export function activate(api) {
         type: "boolean",
         default: true,
         description: "Put each Apply result in a stack with the source photo.",
+        hint: "Basic setting is on. Each Apply result is stacked with the source photo.",
       },
       {
         key: "previewMaxEdge",
@@ -699,6 +708,8 @@ export function activate(api) {
         max: 4096,
         step: 64,
         description: "Long edge used for Preview.",
+        hint:
+          "Basic setting is 1024. A larger preview takes longer to build. This does not change Apply. There is no reset button: type 1024 to go back.",
       },
       {
         key: "applyMaxEdge",
@@ -709,6 +720,8 @@ export function activate(api) {
         max: 8192,
         step: 64,
         description: "Long edge for Apply and batch. 0 keeps the full size.",
+        hint:
+          "Basic setting is 0, the full photo. A smaller long edge, such as 2048, makes Apply to photo and Apply to selection much faster. This does not change Preview. There is no reset button: type 0 for the full photo again.",
       },
       {
         key: "autoPreviewDelaySec",
@@ -719,6 +732,7 @@ export function activate(api) {
         max: 120,
         step: 1,
         description: "Wait this long after a change, then preview. 0 turns auto-preview off.",
+        hint: "Basic setting is 10 seconds. 0 turns auto-preview off. There is no reset button: type 10 to go back.",
       },
     ],
   });

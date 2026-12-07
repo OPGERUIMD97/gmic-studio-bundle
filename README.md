@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates and batch apply.
-Author: **Mc5** · Version **0.6.7** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.8** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
@@ -40,6 +40,9 @@ Favorites, the stack, templates and those settings are stored under:
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.8
+- Settings name the basic value under each field. Output format, preview size and Apply size say when a change makes Apply much slower. There is no reset button.
 
 ### 0.6.7
 - Opening Studio no longer replaces the filter stack you already saved.
