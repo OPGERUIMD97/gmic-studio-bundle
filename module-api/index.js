@@ -1,9 +1,9 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.8
+ * G'MIC Studio — Safelight top-level module  v0.6.9
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
- * Favorites, filter memory, stack, templates and prefs stay on the
- * com.gmic.studio.* localStorage keys.
+ * Favorites, filter memory, stack, templates, prefs and Keep EXIF live in
+ * api.settings. The first open copies the old localStorage values across.
  *
  * Workflow:
  * 1. Open a photo in Develop / select in Library
@@ -38,6 +38,9 @@ import {
   resolveLimits,
 } from "./lab/index.js";
 import { createProgramsBackend } from "./programs-backend.js";
+import { createPersist } from "./persist.js";
+import { createStack } from "./stack.js";
+import { createTheme } from "./theme.js";
 
 export function activate(api) {
   const React = api.react;
@@ -45,6 +48,19 @@ export function activate(api) {
 
   function DraftNumber({ value, min, max, step, onChange, style, onFocus }) {
     const [text, setText] = useState(null);
+    const NumberInput = api.ui && api.ui.NumberInput;
+    if (NumberInput) {
+      return React.createElement(NumberInput, {
+        value: Number(value),
+        min: min,
+        max: max,
+        step: step,
+        onChange: onChange,
+        onFocus: onFocus,
+        width: style && style.width ? (typeof style.width === "number" ? style.width + "px" : style.width) : undefined,
+        style: style,
+      });
+    }
     const shown = text == null ? String(value) : text;
     function commit(raw) {
       const cleaned = String(raw).trim().replace(",", ".");
@@ -79,36 +95,14 @@ export function activate(api) {
     });
   }
 
-  const MEMORY_KEY = "com.gmic.studio.filterMemory";
-  const GRID_KEY = "com.gmic.studio.previewGrid";
-  const PREVIEW_MODE_KEY = "com.gmic.studio.previewMode";
-  const LAYER_KEY = "com.gmic.studio.layerPhotos";
-  const FAVORITES_KEY = "com.gmic.studio.favorites";
-  const KNOWN_FILTERS_KEY = "com.gmic.studio.knownFilterIds";
-  const NEW_FILTERS_KEY = "com.gmic.studio.newFilterIds";
-  const FILTER_STACK_KEY = "com.gmic.studio.filterStack";
-  const STACK_TEMPLATES_KEY = "com.gmic.studio.stackTemplates";
-  // Studio preference keys. Do not invent com.gmic.studio.api.* keys.
-  const SHARED_PREFS_KEY = "com.gmic.studio.prefs";
-  const SHARED_PREF_KEYS = {
-    outputFormat: true,
-    outputQuality: true,
-    outputNameTemplate: true,
-    outputLocation: true,
-    outputSubfolderName: true,
-    importKeywords: true,
-    autoStackResults: true,
-    previewMaxEdge: true,
-    applyMaxEdge: true,
-    autoPreviewDelaySec: true,
-  };
-  const MEMORY_MAX_FILTERS = 80;
+  const persist = createPersist(api);
+  const stackApi = createStack(persist);
   const FAVORITES_CAT = "Favorites";
   const NEW_CAT = "New";
   const GRID_PX_MIN = 8;
   const GRID_PX_MAX = 80;
   const GRID_PX_DEFAULT = 32;
-  const STACK_MAX_STEPS = 8;
+  const STACK_MAX_STEPS = stackApi.STACK_MAX_STEPS;
   // Image Layers contract: PNG at about a 2048 long edge, shared via api.variables.
   const LAYERS_INBOX = "safelight-image-layers.inbox";
   const LAYERS_OFFER = "safelight-image-layers.offer";
@@ -133,16 +127,11 @@ export function activate(api) {
   ];
 
   function loadPreviewMode() {
-    try {
-      var id = String(localStorage.getItem(PREVIEW_MODE_KEY) || "full");
-      return PREVIEW_MODES.some(function (m) { return m.id === id; }) ? id : "full";
-    } catch (e) {
-      return "full";
-    }
+    return persist.loadPreviewMode(PREVIEW_MODES);
   }
 
   function savePreviewMode(id) {
-    try { localStorage.setItem(PREVIEW_MODE_KEY, String(id || "full")); } catch (e) { /* ignore */ }
+    persist.savePreviewMode(id);
   }
 
   /** CSS clip-path for split compare. `pct` = wipe position 0–100 (G'MIC-Qt style). */
@@ -237,117 +226,16 @@ export function activate(api) {
     };
   }
 
-  function loadGridPrefs() {
-    try {
-      var raw = localStorage.getItem(GRID_KEY);
-      if (!raw) return { on: false, sizePx: GRID_PX_DEFAULT };
-      var p = JSON.parse(raw);
-      var size = Number(p && (p.sizePx != null ? p.sizePx : p.sizePct));
-      // Migrate old %-prefs to a sensible pixel default.
-      if (p && p.sizePx == null && p.sizePct != null) size = GRID_PX_DEFAULT;
-      if (!Number.isFinite(size)) size = GRID_PX_DEFAULT;
-      return {
-        on: !!(p && p.on),
-        sizePx: Math.max(GRID_PX_MIN, Math.min(GRID_PX_MAX, Math.round(size))),
-      };
-    } catch (e) {
-      return { on: false, sizePx: GRID_PX_DEFAULT };
-    }
-  }
-
-  function saveGridPrefs(prefs) {
-    try {
-      localStorage.setItem(GRID_KEY, JSON.stringify({
-        on: !!(prefs && prefs.on),
-        sizePx: Math.max(
-          GRID_PX_MIN,
-          Math.min(GRID_PX_MAX, Math.round(Number(prefs && prefs.sizePx) || GRID_PX_DEFAULT))
-        ),
-      }));
-    } catch (e) { /* ignore */ }
-  }
-
-  function loadLayerPrefs() {
-    try {
-      var raw = localStorage.getItem(LAYER_KEY);
-      if (!raw) return { front: "", back: "" };
-      var p = JSON.parse(raw);
-      return {
-        front: p && p.front ? String(p.front) : "",
-        back: p && p.back ? String(p.back) : "",
-      };
-    } catch (e) {
-      return { front: "", back: "" };
-    }
-  }
-
-  function saveLayerPrefs(front, back) {
-    try {
-      localStorage.setItem(LAYER_KEY, JSON.stringify({
-        front: front ? String(front) : "",
-        back: back ? String(back) : "",
-      }));
-    } catch (e) { /* ignore */ }
-  }
-
-  /** Ordered list of favorited filter ids (first = top of Favorites). */
-  function loadFavorites() {
-    try {
-      var raw = localStorage.getItem(FAVORITES_KEY);
-      if (!raw) return [];
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      var out = [];
-      var seen = Object.create(null);
-      parsed.forEach(function (id) {
-        var s = String(id || "");
-        if (!s || seen[s]) return;
-        seen[s] = true;
-        out.push(s);
-      });
-      return out;
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveFavorites(ids) {
-    try {
-      localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.isArray(ids) ? ids : []));
-    } catch (e) { /* ignore */ }
-  }
-
-  /** Deduped string-id list from localStorage (shared bridge ↔ api). */
-  function loadIdList(key) {
-    try {
-      var raw = localStorage.getItem(key);
-      if (!raw) return [];
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      var out = [];
-      var seen = Object.create(null);
-      parsed.forEach(function (id) {
-        var s = String(id || "");
-        if (!s || seen[s]) return;
-        seen[s] = true;
-        out.push(s);
-      });
-      return out;
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveIdList(key, ids) {
-    try {
-      localStorage.setItem(key, JSON.stringify(Array.isArray(ids) ? ids : []));
-    } catch (e) { /* ignore */ }
-  }
-
-  function loadKnownFilterIds() { return loadIdList(KNOWN_FILTERS_KEY); }
-  function saveKnownFilterIds(ids) { saveIdList(KNOWN_FILTERS_KEY, ids); }
-  function loadNewFilterIds() { return loadIdList(NEW_FILTERS_KEY); }
-  function saveNewFilterIds(ids) { saveIdList(NEW_FILTERS_KEY, ids); }
+  function loadGridPrefs() { return persist.loadGridPrefs(); }
+  function saveGridPrefs(prefs) { persist.saveGridPrefs(prefs); }
+  function loadLayerPrefs() { return persist.loadLayerPrefs(); }
+  function saveLayerPrefs(front, back) { persist.saveLayerPrefs(front, back); }
+  function loadFavorites() { return persist.loadFavorites(); }
+  function saveFavorites(ids) { persist.saveFavorites(ids); }
+  function loadKnownFilterIds() { return persist.loadKnownFilterIds(); }
+  function saveKnownFilterIds(ids) { persist.saveKnownFilterIds(ids); }
+  function loadNewFilterIds() { return persist.loadNewFilterIds(); }
+  function saveNewFilterIds(ids) { persist.saveNewFilterIds(ids); }
 
   /**
    * After a catalogue load: first snapshot seeds "known" (nothing marked new).
@@ -392,221 +280,15 @@ export function activate(api) {
     return [];
   }
 
-  function newStackSlotId() {
-    return "s" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
-  }
-
-  function cloneValues(values) {
-    try {
-      return JSON.parse(JSON.stringify(values || {}));
-    } catch (e) {
-      return Object.assign({}, values || {});
-    }
-  }
-
-  /** Persistable stack step (no live filter object). */
-  function normalizeStackStep(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    var filterId = raw.filterId != null ? String(raw.filterId) : "";
-    var command = raw.command != null ? String(raw.command) : "";
-    if (!filterId && !command) return null;
-    return {
-      slotId: raw.slotId ? String(raw.slotId) : newStackSlotId(),
-      filterId: filterId,
-      command: command,
-      name: raw.name ? String(raw.name) : command || filterId || "Filter",
-      values: cloneValues(raw.values),
-      enabled: raw.enabled !== false,
-    };
-  }
-
-  /** Symmetric 4-corner Page Curl (mirrored fold tips, same radius). */
-  var BUILTIN_4FOLD_ID = "builtin_4_vouwen_sym";
-
-  function pageCurlCornerStep(corner, x, y, radius) {
-    return normalizeStackStep({
-      filterId: "Deformations/Page Curl",
-      command: "fx_page_curl",
-      name: "Page Curl",
-      values: {
-        corner_2: corner,
-        fold_corner_position_3: Number(x).toFixed(2) + "," + Number(y).toFixed(2),
-        curl_radius_4: radius,
-        back_side_6: 0,
-        swap_layers_7: false,
-        back_side_tint_color_opacity_8: "246,241,229,89",
-        shading_10: 100,
-        shadow_opacity_11: 60,
-        shadow_softness_12: 60,
-        light_azimuth_deg_13: 30,
-        light_elevation_deg_14: 50,
-        background_color_16: "255,255,255,0",
-      },
-      enabled: true,
-    });
-  }
-
-  function builtinFourFoldStack(inset, radius) {
-    var d = inset == null ? 30 : Number(inset);
-    var r = radius == null ? 18 : Number(radius);
-    if (!(d > 0) || d >= 50) d = 30;
-    if (!(r > 0)) r = 18;
-    var x2 = 100 - d;
-    var y2 = 100 - d;
-    return [
-      pageCurlCornerStep(0, d, d, r),
-      pageCurlCornerStep(1, x2, d, r),
-      pageCurlCornerStep(2, d, y2, r),
-      pageCurlCornerStep(3, x2, y2, r),
-    ].filter(Boolean);
-  }
-
-  /** Frame [Blur] at G'MIC's own defaults (30% / 30%, blur 5). */
-  var BUILTIN_FRAME_BLUR_ID = "builtin_frame_blur";
-
-  function frameBlurStep() {
-    return normalizeStackStep({
-      filterId: "Frames/Frame [Blur]",
-      command: "fx_frame_blur",
-      name: "Frame [Blur]",
-      values: {
-        horizontal_size_2: 30,
-        vertical_size_3: 30,
-        crop_5: 0,
-        blur_6: 5,
-        roundness_7: 0,
-        apply_color_balance_8: false,
-        balance_color_9: "128,128,128",
-        normalization_10: 0,
-        outline_size_12: 5,
-        outline_color_13: "255,255,255",
-        x_shadow_14: 2,
-        y_shadow_15: 2,
-        shadow_smoothness_16: 1,
-        shadow_contrast_17: 0,
-        x_centering_18: 0.5,
-        y_centering_19: 0.5,
-        angle_20: 0,
-      },
-      enabled: true,
-    });
-  }
-
-  function upsertBuiltinTemplate(templates, id, name, steps) {
-    var idx = templates.findIndex(function (t) {
-      return t && (t.id === id || String(t.name || "") === name);
-    });
-    var entry = {
-      id: id,
-      name: name,
-      savedAt: Date.now(),
-      steps: steps.map(function (s) {
-        return normalizeStackStep(Object.assign({}, s, { slotId: newStackSlotId() }));
-      }),
-    };
-    if (idx >= 0) templates[idx] = entry;
-    else templates.unshift(entry);
-  }
-
-  function ensureBuiltinFourFold() {
-    var steps = builtinFourFoldStack(30, 18);
-    try {
-      var templates = [];
-      var rawTpl = localStorage.getItem(STACK_TEMPLATES_KEY);
-      if (rawTpl) {
-        var parsed = JSON.parse(rawTpl);
-        if (Array.isArray(parsed)) templates = parsed;
-      }
-      templates = templates.filter(function (t) {
-        return t && t.id !== BUILTIN_4FOLD_ID && String(t.name || "") !== "4 vouwen (sym)";
-      });
-      upsertBuiltinTemplate(
-        templates,
-        BUILTIN_FRAME_BLUR_ID,
-        "Folds and Frame",
-        steps.concat([frameBlurStep()])
-      );
-      localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(templates));
-    } catch (e) { /* ignore */ }
-  }
-
-  function loadFilterStack() {
-    ensureBuiltinFourFold();
-    try {
-      var raw = localStorage.getItem(FILTER_STACK_KEY);
-      if (!raw) return [];
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveFilterStack(steps) {
-    try {
-      var list = (Array.isArray(steps) ? steps : []).map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
-      localStorage.setItem(FILTER_STACK_KEY, JSON.stringify(list));
-    } catch (e) { /* ignore */ }
-  }
-
-  function loadStackTemplates() {
-    ensureBuiltinFourFold();
-    try {
-      var raw = localStorage.getItem(STACK_TEMPLATES_KEY);
-      if (!raw) return [];
-      var parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed
-        .map(function (t) {
-          if (!t || typeof t !== "object") return null;
-          var steps = Array.isArray(t.steps)
-            ? t.steps.map(normalizeStackStep).filter(Boolean)
-            : [];
-          if (!steps.length) return null;
-          return {
-            id: t.id ? String(t.id) : newStackSlotId(),
-            name: t.name ? String(t.name) : "Untitled",
-            savedAt: Number(t.savedAt) || Date.now(),
-            steps: steps,
-          };
-        })
-        .filter(Boolean);
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveStackTemplates(list) {
-    try {
-      localStorage.setItem(STACK_TEMPLATES_KEY, JSON.stringify(Array.isArray(list) ? list : []));
-    } catch (e) { /* ignore */ }
-  }
-
-  function resolveStackFilter(step, filters) {
-    if (!step) return null;
-    var list = Array.isArray(filters) ? filters : [];
-    if (step.filterId) {
-      var byId = list.find(function (f) { return f && f.id === step.filterId; });
-      if (byId) return byId;
-    }
-    if (step.command) {
-      var byCmd = list.find(function (f) { return f && f.command === step.command; });
-      if (byCmd) return byCmd;
-    }
-    return null;
-  }
-
-  function enabledStackSteps(steps) {
-    return (Array.isArray(steps) ? steps : []).filter(function (s) { return s && s.enabled !== false; });
-  }
-
-  function stackFilterLabel(steps) {
-    var en = enabledStackSteps(steps);
-    if (!en.length) return "gmic";
-    if (en.length === 1) return en[0].name || en[0].command || "gmic";
-    return en.map(function (s) { return s.name || s.command || "?"; }).join(" + ");
-  }
+  function newStackSlotId() { return stackApi.newStackSlotId(); }
+  function normalizeStackStep(raw) { return stackApi.normalizeStackStep(raw); }
+  function loadFilterStack() { return stackApi.loadFilterStack(); }
+  function saveFilterStack(steps) { stackApi.saveFilterStack(steps); }
+  function loadStackTemplates() { return stackApi.loadStackTemplates(); }
+  function saveStackTemplates(list) { stackApi.saveStackTemplates(list); }
+  function resolveStackFilter(step, filters) { return stackApi.resolveStackFilter(step, filters); }
+  function enabledStackSteps(steps) { return stackApi.enabledStackSteps(steps); }
+  function stackFilterLabel(steps) { return stackApi.stackFilterLabel(steps); }
 
   /** Pixel size that fits natW×natH inside the stage (may upscale small thumbs). */
   function computeFitSize(natW, natH, stageW, stageH) {
@@ -737,59 +419,11 @@ export function activate(api) {
     ],
   });
 
-  function loadSharedPrefs() {
-    try {
-      var raw = localStorage.getItem(SHARED_PREFS_KEY);
-      if (!raw) return {};
-      var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch (e) {
-      return {};
-    }
-  }
-
-  function saveSharedPref(key, value) {
-    if (!SHARED_PREF_KEYS[key]) return;
-    try {
-      var prefs = loadSharedPrefs();
-      prefs[key] = value;
-      localStorage.setItem(SHARED_PREFS_KEY, JSON.stringify(prefs));
-    } catch (e) { /* ignore */ }
-  }
-
-  /** Push shared prefs into this extension's host Settings UI so both variants show the same values. */
-  function syncSharedPrefsToHostSettings() {
-    var prefs = loadSharedPrefs();
-    Object.keys(SHARED_PREF_KEYS).forEach(function (key) {
-      if (!Object.prototype.hasOwnProperty.call(prefs, key)) return;
-      try {
-        if (api.settings && typeof api.settings.set === "function") {
-          api.settings.set(key, prefs[key]);
-        }
-      } catch (e) { /* ignore */ }
-    });
-  }
-
-  try {
-    syncSharedPrefsToHostSettings();
-    if (api.settings && typeof api.settings.onChange === "function") {
-      api.settings.onChange(function (key, value) {
-        saveSharedPref(key, value);
-      });
-    }
-  } catch (e) { /* ignore */ }
-
   function setting(key, fallback) {
-    // Host Settings UI is source of truth for this variant (onChange mirrors into shared).
     try {
       var host = api.settings.get(key);
       if (host !== undefined && host !== null) return host;
     } catch (e) { /* ignore */ }
-    if (SHARED_PREF_KEYS[key]) {
-      var prefs = loadSharedPrefs();
-      // Own-property so false / 0 / "" (clear keywords) stay valid shared values.
-      if (Object.prototype.hasOwnProperty.call(prefs, key)) return prefs[key];
-    }
     return fallback;
   }
 
@@ -867,42 +501,9 @@ export function activate(api) {
     }
   }
 
-  function loadFilterMemory() {
-    try {
-      var raw = localStorage.getItem(MEMORY_KEY);
-      if (!raw) return { lastFilterId: null, lastCategory: "All", byId: {} };
-      var parsed = JSON.parse(raw);
-      return {
-        lastFilterId: parsed && parsed.lastFilterId ? String(parsed.lastFilterId) : null,
-        lastCategory: parsed && parsed.lastCategory ? String(parsed.lastCategory) : "All",
-        byId: parsed && parsed.byId && typeof parsed.byId === "object" ? parsed.byId : {},
-      };
-    } catch (e) {
-      return { lastFilterId: null, lastCategory: "All", byId: {} };
-    }
-  }
-
+  function loadFilterMemory() { return persist.loadFilterMemory(); }
   function saveFilterMemory(filterId, values, category) {
-    if (!filterId) return;
-    try {
-      var mem = loadFilterMemory();
-      mem.lastFilterId = filterId;
-      if (category) mem.lastCategory = category;
-      mem.byId = mem.byId || {};
-      mem.byId[filterId] = { values: values || {}, savedAt: Date.now() };
-      var entries = Object.keys(mem.byId).map(function (id) {
-        return { id: id, savedAt: (mem.byId[id] && mem.byId[id].savedAt) || 0 };
-      });
-      if (entries.length > MEMORY_MAX_FILTERS) {
-        entries.sort(function (a, b) { return a.savedAt - b.savedAt; });
-        entries.slice(0, entries.length - MEMORY_MAX_FILTERS).forEach(function (e) {
-          delete mem.byId[e.id];
-        });
-      }
-      localStorage.setItem(MEMORY_KEY, JSON.stringify(mem));
-    } catch (e) {
-      console.warn("[gmic-studio-api] saveFilterMemory", e);
-    }
+    persist.saveFilterMemory(filterId, values, category);
   }
 
   function valuesFor(filter) {
@@ -1750,16 +1351,12 @@ export function activate(api) {
     return null;
   }
 
-  var KEEP_EXIF_KEY = "com.gmic.studio.keepExif";
-
   function keepExifOn() {
-    try {
-      var v = localStorage.getItem(KEEP_EXIF_KEY);
-      if (v == null || v === "") return true;
-      return v === "1" || v === "true";
-    } catch (e) {
-      return true;
-    }
+    return persist.loadKeepExif();
+  }
+
+  function saveKeepExif(on) {
+    persist.saveKeepExif(on);
   }
 
   function le16(n) {
@@ -2339,110 +1936,15 @@ export function activate(api) {
     return { downloaded: files.length, ids: [] };
   }
 
-  const ui = api.ui || {};
-  const Button = ui.Button || "button";
-  const TextInput = ui.TextInput || null;
-  const tokens = ui.tokens || {};
+  const theme = createTheme(api);
+  const T = theme.T;
+  const inputStyle = theme.inputStyle;
+  const chipStyle = theme.chipStyle;
+  const UiButton = theme.UiButton;
+  const Labeled = theme.Labeled;
+  const Mark = theme.Mark;
+  const kit = theme.ui;
   const Slider = api.components && api.components.Slider;
-
-  // Prefer host tokens when present; else CSS variables (follow active theme).
-  var T = {
-    text: tokens.textPrimary || "var(--color-text-primary)",
-    textSecondary: tokens.textSecondary || "var(--color-text-secondary)",
-    textMuted: tokens.textMuted || "var(--color-text-muted)",
-    surface0: tokens.surface0 || "var(--color-surface-0)",
-    surface1: tokens.surface1 || "var(--color-surface-1)",
-    surface2: tokens.surface2 || "var(--color-surface-2)",
-    surface3: tokens.surface3 || "var(--color-surface-3)",
-    border: tokens.border || "var(--color-border)",
-    accent: tokens.accent || "var(--color-accent)",
-    // Sliders use this fill — chips/selection should match it.
-    sliderFill: tokens.sliderFill || "var(--color-slider-fill)",
-    danger: tokens.danger || "var(--color-danger)",
-    white: tokens.white || "var(--color-white, #fff)",
-  };
-
-  var inputStyle = {
-    boxSizing: "border-box",
-    width: "calc(100% - 16px)",
-    margin: 8,
-    padding: "6px 10px",
-    borderRadius: 6,
-    border: "1px solid " + T.border,
-    background: T.surface1,
-    color: T.text,
-    appearance: "none",
-    WebkitAppearance: "none",
-    outline: "none",
-    font: "inherit",
-  };
-
-  // Kill native macOS/Windows button chrome so theme colors win.
-  var rawBtnReset = {
-    appearance: "none",
-    WebkitAppearance: "none",
-    font: "inherit",
-    lineHeight: 1.2,
-    cursor: "pointer",
-  };
-
-  function chipStyle(on) {
-    return Object.assign({}, rawBtnReset, {
-      fontSize: 11,
-      padding: "3px 10px",
-      borderRadius: 6,
-      border: "1px solid " + (on ? T.sliderFill : T.border),
-      background: on ? T.sliderFill : T.surface2,
-      color: on ? T.white : T.text,
-      fontWeight: on ? 700 : 500,
-    });
-  }
-
-  function UiButton(props) {
-    // Use host Button when available (theme-aware). Fall back to reset <button>.
-    if (ui.Button) {
-      return React.createElement(Button, props);
-    }
-    var style = Object.assign({}, rawBtnReset, {
-      padding: "6px 12px",
-      borderRadius: 6,
-      border: "1px solid " + T.border,
-      background: T.surface2,
-      color: T.text,
-    }, props.style || {});
-    return React.createElement(
-      "button",
-      {
-        type: "button",
-        onClick: props.onClick,
-        disabled: props.disabled,
-        title: props.title,
-        style: style,
-      },
-      props.children
-    );
-  }
-
-  function Labeled(label, child, opts) {
-    opts = opts || {};
-    return React.createElement(
-      "div",
-      {
-        style: Object.assign({
-          display: "flex",
-          flexDirection: "column",
-          gap: 4,
-        }, opts.style || {}),
-        onClick: opts.onClick,
-      },
-      React.createElement(
-        "label",
-        { style: { fontSize: 12, color: "var(--color-text-secondary)" } },
-        label
-      ),
-      child
-    );
-  }
 
   function parsePointXY(value) {
     var parts = String(value == null ? "50,50" : value).split(",");
@@ -2562,7 +2064,7 @@ export function activate(api) {
 
     if (param.type === "separator") {
       return React.createElement("hr", {
-        style: { border: "none", borderTop: "1px solid var(--color-border)", margin: "4px 0" },
+        style: { border: "none", borderTop: "1px solid " + T.border, margin: "4px 0" },
       });
     }
 
@@ -2575,10 +2077,20 @@ export function activate(api) {
         .trim();
       if (!noteText) return null;
       var isMeta = /^Author:/i.test(noteText) || /Latest Update/i.test(noteText);
+      if (kit.Text) {
+        return React.createElement(
+          "div",
+          { style: { whiteSpace: "pre-wrap", opacity: isMeta ? 0.75 : 1 } },
+          React.createElement(kit.Text, {
+            size: isMeta ? "xs" : "sm",
+            tone: "muted",
+          }, noteText)
+        );
+      }
       return React.createElement("div", {
         style: {
-          fontSize: isMeta ? 10 : 11,
-          color: "var(--color-text-muted)",
+          fontSize: isMeta ? T.textXs : T.textSm,
+          color: T.textMuted,
           lineHeight: 1.35,
           whiteSpace: "pre-wrap",
           opacity: isMeta ? 0.75 : 1,
@@ -2587,14 +2099,21 @@ export function activate(api) {
     }
 
     if (param.type === "unsupported") {
-      return React.createElement("div", { style: { fontSize: 11, color: "var(--color-label-yellow)" } },
+      return React.createElement("div", { style: { fontSize: T.textSm, color: T.warning } },
         "Unsupported parameter: " + (param.label || "?"));
     }
 
     if (param.type === "bool") {
+      if (kit.Checkbox) {
+        return React.createElement(kit.Checkbox, {
+          checked: !!value,
+          label: param.label,
+          onChange: function (checked) { onChange(checked); },
+        });
+      }
       return React.createElement(
         "label",
-        { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" } },
+        { style: { display: "flex", alignItems: "center", gap: 8, fontSize: T.textSm, cursor: "pointer", color: T.text } },
         React.createElement("input", {
           type: "checkbox",
           checked: !!value,
@@ -2609,12 +2128,16 @@ export function activate(api) {
       if (!Number.isFinite(choiceIdx)) choiceIdx = 0;
       var choiceLabel = String(param.choices[choiceIdx] || "");
       var layerChoice = labelWantsSecondImage(choiceLabel);
-      return Labeled(
-        param.label,
-        React.createElement(
-          "div",
-          { style: { display: "flex", flexDirection: "column", gap: 6 } },
-          React.createElement(
+      var choiceControl = kit.Select
+        ? React.createElement(kit.Select, {
+            value: String(value),
+            onChange: function (next) { onChange(Number(next)); },
+            options: param.choices.map(function (c, i) {
+              return { value: String(i), label: c };
+            }),
+            ariaLabel: param.label,
+          })
+        : React.createElement(
             "select",
             {
               value: String(value),
@@ -2624,14 +2147,20 @@ export function activate(api) {
             param.choices.map(function (c, i) {
               return React.createElement("option", { key: i, value: i }, c);
             })
-          ),
+          );
+      return Labeled(
+        param.label,
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: 6 } },
+          choiceControl,
           layerChoice
             ? React.createElement(
                 "div",
                 {
                   style: {
-                    fontSize: 11,
-                    color: "var(--color-label-yellow)",
+                    fontSize: T.textSm,
+                    color: T.warning,
                     lineHeight: 1.35,
                   },
                 },
@@ -2694,7 +2223,7 @@ export function activate(api) {
                   "span",
                   {
                     style: {
-                      fontSize: 11,
+                      fontSize: T.textSm,
                       color: "var(--color-text-muted)",
                       fontVariantNumeric: "tabular-nums",
                     },
@@ -2754,7 +2283,7 @@ export function activate(api) {
             "span",
             {
               style: {
-                fontSize: 10,
+                fontSize: T.textXs,
                 color: "var(--color-text-muted)",
                 whiteSpace: "nowrap",
               },
@@ -2782,12 +2311,20 @@ export function activate(api) {
     }
 
     if (param.type === "text") {
-      return Labeled(param.label, React.createElement("input", {
-        type: "text",
-        value: value == null ? "" : String(value),
-        onChange: function (e) { onChange(e.target.value); },
-        style: inputStyle,
-      }));
+      var textValue = value == null ? "" : String(value);
+      var textControl = kit.TextInput
+        ? React.createElement(kit.TextInput, {
+            value: textValue,
+            onChange: function (next) { onChange(next); },
+            ariaLabel: param.label,
+          })
+        : React.createElement("input", {
+            type: "text",
+            value: textValue,
+            onChange: function (e) { onChange(e.target.value); },
+            style: inputStyle,
+          });
+      return Labeled(param.label, textControl);
     }
 
     var min = param.min != null ? param.min : 0;
@@ -2810,7 +2347,7 @@ export function activate(api) {
       { style: { display: "flex", flexDirection: "column", gap: 4 } },
       React.createElement(
         "div",
-        { style: { display: "flex", justifyContent: "space-between", fontSize: 12 } },
+        { style: { display: "flex", justifyContent: "space-between", fontSize: T.textSm } },
         React.createElement("label", { htmlFor: id }, param.label),
         React.createElement("span", { style: { opacity: 0.7, fontVariantNumeric: "tabular-nums" } }, value)
       ),
@@ -4380,7 +3917,7 @@ export function activate(api) {
       background: T.surface0,
       color: T.text,
       fontFamily: "var(--font-ui, system-ui)",
-      fontSize: 13,
+      fontSize: T.textSm,
     };
 
     var cannotRun = !selected || selected.unsupported;
@@ -4435,7 +3972,7 @@ export function activate(api) {
           },
           React.createElement(
             "div",
-            { style: { fontSize: 11, fontWeight: 600, color: T.textMuted, marginBottom: 6 } },
+            { style: { fontSize: T.textSm, fontWeight: 600, color: T.textMuted, marginBottom: 6 } },
             "Filters"
           ),
           searchField
@@ -4500,7 +4037,7 @@ export function activate(api) {
                   padding: "8px 10px",
                   borderRadius: 6,
                   cursor: "pointer",
-                  background: isOn ? T.surface2 : "transparent",
+                  background: isOn ? T.rowSelected : "transparent",
                   border: isOn ? "1px solid " + T.sliderFill : "1px solid transparent",
                   borderLeft: isOn
                     ? "4px solid " + T.sliderFill
@@ -4552,44 +4089,14 @@ export function activate(api) {
                     },
                   },
                   f.name,
-                  isNew
-                    ? React.createElement(
-                        "span",
-                        {
-                          style: {
-                            fontSize: 9,
-                            fontWeight: 700,
-                            padding: "1px 5px",
-                            borderRadius: 3,
-                            background: T.accent,
-                            color: T.white || "#fff",
-                          },
-                        },
-                        "new"
-                      )
-                    : null,
-                  f.userScript
-                    ? React.createElement(
-                        "span",
-                        {
-                          style: {
-                            fontSize: 9,
-                            fontWeight: 700,
-                            padding: "1px 5px",
-                            borderRadius: 3,
-                            background: T.sliderFill,
-                            color: T.white,
-                          },
-                        },
-                        "custom"
-                      )
-                    : null
+                  isNew ? Mark("new", T.accent) : null,
+                  f.userScript ? Mark("custom", T.sliderFill) : null
                 ),
                 React.createElement(
                   "div",
                   {
                     style: {
-                      fontSize: 11,
+                      fontSize: T.textSm,
                       marginTop: 2,
                       color: T.textMuted,
                     },
@@ -4630,7 +4137,7 @@ export function activate(api) {
                     width: "calc(100% - 16px)",
                     margin: "8px auto",
                     padding: "6px 10px",
-                    fontSize: 12,
+                    fontSize: T.textSm,
                     borderRadius: 6,
                     border: "1px solid " + T.border,
                     background: T.surface1,
@@ -4735,7 +4242,7 @@ export function activate(api) {
             {
               style: {
                 marginLeft: "auto",
-                fontSize: 12,
+                fontSize: T.textSm,
                 color: T.textMuted,
                 display: "flex",
                 alignItems: "center",
@@ -4778,7 +4285,7 @@ export function activate(api) {
               },
             },
             selected && selected.unsupported &&
-              React.createElement("div", { style: { fontSize: 12, color: "var(--color-label-yellow)" } },
+              React.createElement("div", { style: { fontSize: T.textSm, color: "var(--color-label-yellow)" } },
                 selected.needsDisplay
                   ? "This filter needs an interactive display (X11) and cannot run here."
                   : selected.command === "fx_heightfield_warp"
@@ -4789,7 +4296,7 @@ export function activate(api) {
                 "div",
                 {
                   style: {
-                    fontSize: 11,
+                    fontSize: T.textSm,
                     color: T.textMuted,
                     lineHeight: 1.35,
                     padding: "6px 8px",
@@ -4836,14 +4343,14 @@ export function activate(api) {
                   },
                   React.createElement(
                     "div",
-                    { style: { fontSize: 12, fontWeight: 600, color: T.text } },
+                    { style: { fontSize: T.textSm, fontWeight: 600, color: T.text } },
                     "Main + other layer"
                   ),
                   React.createElement(
                     "div",
                     {
                       style: {
-                        fontSize: 11,
+                        fontSize: T.textSm,
                         color: layerIds.back ? T.textMuted : "var(--color-label-yellow)",
                         lineHeight: 1.35,
                       },
@@ -4882,7 +4389,7 @@ export function activate(api) {
                         },
                         React.createElement(
                           "div",
-                          { style: { fontSize: 10, color: T.textMuted, textTransform: "uppercase" } },
+                          { style: { fontSize: T.textXs, color: T.textMuted, textTransform: T.headingCase, letterSpacing: T.headingTracking } },
                           role === "front" ? "Main" : "Other"
                         ),
                         React.createElement(
@@ -4905,7 +4412,7 @@ export function activate(api) {
                           {
                             title: pid ? photoLabel(pid) : "",
                             style: {
-                              fontSize: 10,
+                              fontSize: T.textXs,
                               color: pid ? T.text : "var(--color-label-yellow)",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
@@ -4931,7 +4438,7 @@ export function activate(api) {
                           setLayerSwap(false);
                           setStatus("Swapped main ↔ other layer");
                         },
-                        style: { padding: "2px 10px", fontSize: 11 },
+                        style: { padding: "2px 10px", fontSize: T.textSm },
                       },
                       "⇄ Swap"
                     )
@@ -4970,12 +4477,12 @@ export function activate(api) {
                   },
                   React.createElement(
                     "div",
-                    { style: { fontWeight: 600, fontSize: 12 } },
+                    { style: { fontWeight: 600, fontSize: T.textSm } },
                     "Experiment Lab · " + labAdapter.name
                   ),
                   React.createElement(
                     "div",
-                    { style: { fontSize: 11, color: T.textMuted, lineHeight: 1.35 } },
+                    { style: { fontSize: T.textSm, color: T.textMuted, lineHeight: 1.35 } },
                     labAdapter.description || "Vary parameters and compare results."
                   ),
                   React.createElement(
@@ -5010,7 +4517,7 @@ export function activate(api) {
                               return next;
                             });
                           },
-                          style: Object.assign({}, chipStyle(on), { fontSize: 10 }),
+                          style: Object.assign({}, chipStyle(on), { fontSize: T.textXs }),
                           title: spec.key,
                         },
                         label
@@ -5019,7 +4526,7 @@ export function activate(api) {
                   ),
                   React.createElement(
                     "div",
-                    { style: { fontSize: 11, color: T.textMuted } },
+                    { style: { fontSize: T.textSm, color: T.textMuted } },
                     (function () {
                       var keys = labOnlyKeys(labAdapter);
                       var n = estimateGridCount(labAdapter, selected, keys);
@@ -5063,7 +4570,7 @@ export function activate(api) {
                   labProgress
                     ? React.createElement(
                         "div",
-                        { style: { fontSize: 11, color: T.accent } },
+                        { style: { fontSize: T.textSm, color: T.accent } },
                         labProgress
                       )
                     : null
@@ -5076,7 +4583,7 @@ export function activate(api) {
                   style: {
                     marginTop: "auto",
                     paddingTop: 12,
-                    fontSize: 11,
+                    fontSize: T.textSm,
                     color: T.textMuted,
                     fontFamily: "var(--font-mono, monospace)",
                     wordBreak: "break-all",
@@ -5588,7 +5095,7 @@ export function activate(api) {
                                                 position: "absolute",
                                                 left: crossSize - 2,
                                                 top: -2,
-                                                fontSize: 12,
+                                                fontSize: T.textSm,
                                                 fontWeight: 700,
                                                 color: "#fff",
                                                 textShadow: "0 0 3px #000, 0 1px 2px #000",
@@ -5613,7 +5120,7 @@ export function activate(api) {
                                           display: "flex",
                                           alignItems: "center",
                                           justifyContent: "center",
-                                          fontSize: 13,
+                                          fontSize: T.textSm,
                                           fontWeight: 700,
                                           color: isActive ? "#000" : T.text,
                                         },
@@ -5666,7 +5173,7 @@ export function activate(api) {
                               display: "flex",
                               alignItems: "center",
                               gap: 6,
-                              fontSize: 11,
+                              fontSize: T.textSm,
                               color: T.textMuted,
                             },
                           },
@@ -5705,7 +5212,7 @@ export function activate(api) {
                           display: "flex",
                           alignItems: "center",
                           gap: 6,
-                          fontSize: 11,
+                          fontSize: T.textSm,
                           color: T.textMuted,
                           opacity: canCompare ? 1 : 0.65,
                         },
@@ -5718,7 +5225,7 @@ export function activate(api) {
                           disabled: !canCompare,
                           onChange: function (e) { setPreviewModeId(e.target.value); },
                           style: {
-                            fontSize: 11,
+                            fontSize: T.textSm,
                             maxWidth: 150,
                             background: T.surface2 || T.surface1,
                             color: T.text,
@@ -5773,7 +5280,7 @@ export function activate(api) {
                           display: "flex",
                           alignItems: "center",
                           gap: 6,
-                          fontSize: 11,
+                          fontSize: T.textSm,
                           color: T.textMuted,
                           minWidth: 0,
                           flex: 1,
@@ -5861,7 +5368,7 @@ export function activate(api) {
                               "div",
                               {
                                 style: {
-                                  fontSize: 9,
+                                  fontSize: T.text2xs,
                                   padding: "2px 3px",
                                   color: T.text,
                                   whiteSpace: "nowrap",
@@ -5907,7 +5414,7 @@ export function activate(api) {
             },
             React.createElement(
               "div",
-              { style: { fontWeight: 600, fontSize: 13 } },
+              { style: { fontWeight: 600, fontSize: T.textSm } },
               "Stack" +
                 (enabledStackSteps(filterStack).length
                   ? " · " + enabledStackSteps(filterStack).length + " active"
@@ -5915,7 +5422,7 @@ export function activate(api) {
             ),
             React.createElement(
               "div",
-              { style: { fontSize: 11, color: T.textMuted, lineHeight: 1.35 } },
+              { style: { fontSize: T.textSm, color: T.textMuted, lineHeight: 1.35 } },
               "Chain filters top→bottom (e.g. Frame → Page Curl). Add fills the next empty slot."
             ),
             React.createElement(
@@ -5976,7 +5483,7 @@ export function activate(api) {
                         textAlign: "left",
                         cursor: "pointer",
                         color: T.text,
-                        fontSize: 12,
+                        fontSize: T.textSm,
                         padding: 0,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -6057,7 +5564,7 @@ export function activate(api) {
                         borderRadius: 4,
                         border: "1px dashed " + T.border,
                         color: T.textMuted,
-                        fontSize: 12,
+                        fontSize: T.textSm,
                       },
                     },
                     React.createElement(
@@ -6103,7 +5610,7 @@ export function activate(api) {
             }),
             React.createElement(
               "div",
-              { style: { fontSize: 11, fontWeight: 600, color: T.textMuted } },
+              { style: { fontSize: T.textSm, fontWeight: 600, color: T.textMuted } },
               "G'MIC templates"
             ),
             React.createElement(
@@ -6118,7 +5625,7 @@ export function activate(api) {
                 style: {
                   flex: 1,
                   minWidth: 0,
-                  fontSize: 12,
+                  fontSize: T.textSm,
                   padding: "4px 8px",
                   borderRadius: 4,
                   border: "1px solid " + T.border,
@@ -6138,7 +5645,7 @@ export function activate(api) {
             ),
             React.createElement(
               "div",
-              { style: { fontSize: 10, color: T.textMuted, lineHeight: 1.3 } },
+              { style: { fontSize: T.textXs, color: T.textMuted, lineHeight: 1.3 } },
               "Same name → overwrites."
             ),
             stackTemplates.length
@@ -6162,7 +5669,7 @@ export function activate(api) {
                               if (e.key === "Enter") { e.preventDefault(); commitRenameStackTemplate(); }
                               if (e.key === "Escape") { e.preventDefault(); cancelRenameStackTemplate(); }
                             },
-                            style: { flex: 1, minWidth: 0, fontSize: 11 },
+                            style: { flex: 1, minWidth: 0, fontSize: T.textSm },
                           })
                         : React.createElement(
                         "button",
@@ -6177,7 +5684,7 @@ export function activate(api) {
                             textAlign: "left",
                             cursor: "pointer",
                             color: T.text,
-                            fontSize: 11,
+                            fontSize: T.textSm,
                             padding: "2px 0",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
@@ -6194,7 +5701,7 @@ export function activate(api) {
                             type: "button",
                             disabled: busy,
                             onClick: commitRenameStackTemplate,
-                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.text, padding: 0, fontSize: 11 },
+                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.text, padding: 0, fontSize: T.textSm },
                           },
                           "Save"
                         )
@@ -6205,7 +5712,7 @@ export function activate(api) {
                           disabled: busy,
                           title: "Rename template",
                           onClick: function () { beginRenameStackTemplate(tpl); },
-                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: T.textSm },
                         },
                         "✎"
                       ),
@@ -6216,7 +5723,7 @@ export function activate(api) {
                             type: "button",
                             disabled: busy,
                             onClick: cancelRenameStackTemplate,
-                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                            style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: T.textSm },
                           },
                           "Cancel"
                         )
@@ -6228,7 +5735,7 @@ export function activate(api) {
                           disabled: busy,
                           title: "Delete template",
                           onClick: function () { deleteStackTemplate(tpl.id); },
-                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: 11 },
+                          style: { border: "none", background: "transparent", cursor: "pointer", color: T.textMuted, padding: 0, fontSize: T.textSm },
                         },
                         "×"
                       )
@@ -6237,7 +5744,7 @@ export function activate(api) {
                 )
               : React.createElement(
                   "div",
-                  { style: { fontSize: 11, color: T.textMuted } },
+                  { style: { fontSize: T.textSm, color: T.textMuted } },
                   "No saved templates yet."
                 )
           )
@@ -6329,30 +5836,40 @@ export function activate(api) {
                     : "Apply to selection (" + applyCount + ")")
               : "Apply to selection"
           ),
-          React.createElement(
-            "label",
-            {
-              title: "Copy the source photo's camera, lens, exposure and captured time onto the new photo.",
-              style: {
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 12,
-                color: T.text,
-                userSelect: "none",
-              },
-            },
-            React.createElement("input", {
-              type: "checkbox",
-              checked: keepExif,
-              onChange: function (e) {
-                var on = !!e.target.checked;
-                setKeepExif(on);
-                try { localStorage.setItem(KEEP_EXIF_KEY, on ? "1" : "0"); } catch (err) { /* ignore */ }
-              },
-            }),
-            "Keep EXIF"
-          ),
+          kit.Checkbox
+            ? React.createElement(kit.Checkbox, {
+                checked: keepExif,
+                label: "Keep EXIF",
+                title: "Copy the source photo's camera, lens, exposure and captured time onto the new photo.",
+                onChange: function (on) {
+                  setKeepExif(on);
+                  saveKeepExif(on);
+                },
+              })
+            : React.createElement(
+                "label",
+                {
+                  title: "Copy the source photo's camera, lens, exposure and captured time onto the new photo.",
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: T.textSm,
+                    color: T.text,
+                    userSelect: "none",
+                  },
+                },
+                React.createElement("input", {
+                  type: "checkbox",
+                  checked: keepExif,
+                  onChange: function (e) {
+                    var on = !!e.target.checked;
+                    setKeepExif(on);
+                    saveKeepExif(on);
+                  },
+                }),
+                "Keep EXIF"
+              ),
           React.createElement(
             UiButton,
             {
@@ -6369,7 +5886,7 @@ export function activate(api) {
             {
               style: {
                 marginLeft: 8,
-                fontSize: 12,
+                fontSize: T.textSm,
                 color: T.textMuted,
               },
             },
@@ -6398,7 +5915,7 @@ export function activate(api) {
           { style: { padding: 12 } },
           React.createElement(
             "p",
-            { style: { marginTop: 0, fontSize: 13, lineHeight: 1.4 } },
+            { style: { marginTop: 0, fontSize: T.textSm, lineHeight: 1.4 } },
             "Open G'MIC Studio."
           ),
           React.createElement(
