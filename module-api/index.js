@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.9
+ * G'MIC Studio — Safelight top-level module  v0.6.10
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates, prefs and Keep EXIF live in
@@ -1192,10 +1192,48 @@ export function activate(api) {
     try {
       await setStackFn(memberIds, { cover: cover });
       console.log("[gmic-studio-api] stacked", memberIds.length, "photos · cover=", cover.slice(0, 8) + "…");
-      return { ok: true, ids: memberIds, cover: cover };
+      var stackId = await stackIdAfterWrite(extras[0] || srcId);
+      expandLibraryStack(stackId);
+      return { ok: true, ids: memberIds, cover: cover, stackId: stackId };
     } catch (e) {
       console.warn("[gmic-studio-api] setStack failed", e);
       return { ok: false, reason: (e && e.message) || String(e) };
+    }
+  }
+
+  /** stackId on a photo just written into a stack. The store can lag one tick. */
+  async function stackIdAfterWrite(photoId) {
+    var want = photoId != null ? String(photoId) : "";
+    if (!want) return "";
+    var delays = [0, 40, 120];
+    for (var i = 0; i < delays.length; i++) {
+      if (delays[i]) await new Promise(function (r) { setTimeout(r, delays[i]); });
+      var photos = listCatalogPhotos();
+      for (var n = 0; n < photos.length; n++) {
+        var p = photos[n];
+        if (p && String(p.id) === want && p.stackId) return String(p.stackId);
+      }
+    }
+    return "";
+  }
+
+  /**
+   * A new stack opens collapsed, so the Library shows only the cover and the
+   * selected result looks like nothing is selected. Expand it for this session.
+   */
+  function expandLibraryStack(stackId) {
+    var id = stackId != null ? String(stackId) : "";
+    if (!id) return;
+    try {
+      var uiStore = api.stores && api.stores.useUIStore;
+      var ui = uiStore && typeof uiStore.getState === "function" ? uiStore.getState() : null;
+      if (!ui || typeof ui.toggleStack !== "function") return;
+      var open = ui.expandedStacks;
+      var already = !!(open && typeof open.has === "function" && open.has(id));
+      if (!already) ui.toggleStack(id);
+      console.log("[gmic-studio-api] stack", already ? "already open" : "expanded", id.slice(0, 8) + "…");
+    } catch (e) {
+      console.warn("[gmic-studio-api] expand stack failed", e);
     }
   }
 

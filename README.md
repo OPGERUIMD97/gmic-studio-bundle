@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates and batch apply.
-Author: **Mc5** · Version **0.6.9** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.10** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
@@ -40,6 +40,9 @@ Favorites, the stack, templates and those settings are stored under:
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.10
+- After Apply stacks the new photo with its source, that Library stack is expanded. A collapsed stack showed only the cover, so the open result looked unselected.
 
 ### 0.6.9
 - Stack, templates, favorites, filter memory and Keep EXIF are stored with api.settings. The first open copies the old localStorage values. The catalogue cache stays a cache.
