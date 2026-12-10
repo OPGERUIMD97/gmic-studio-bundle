@@ -1,6 +1,6 @@
 # How to use — G'MIC Studio
 
-Textual guide for version **0.6.19**. Id: `com.gmic.studio.api`.  
+Textual guide for version **0.6.20**. Id: `com.gmic.studio.api`.  
 Needs Safelight **3.2.6+** and the **`gmic`** program. No other extension is required.
 
 ---
