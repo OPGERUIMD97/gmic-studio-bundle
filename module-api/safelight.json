@@ -1,7 +1,7 @@
 {
   "id": "com.gmic.studio.api",
   "name": "G'MIC Studio",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "description": "G'MIC Studio. Filter stack, per-photo bake recipes, templates and batch apply. Runs gmic through api.programs. To layers sends the result into Image Layers. Needs Safelight ≥3.2.6.",
   "minAppVersion": "3.2.6",
   "author": "Mc5",

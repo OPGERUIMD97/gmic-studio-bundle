@@ -4,7 +4,7 @@ Filterbrowser, voorbeeld, stack, Apply en bake-recepten. `gmic` draait via Safel
 
 Geen andere extensie is nodig. **To layers** verschijnt alleen als Image Layers aanstaat.
 
-Full how-to (install, batch, bake history, storage on another PC): see **[HOWTO.md](../HOWTO.md)** in the repo root (English).
+Full how-to (Preferences: JPEG/PNG/TIFF, auto-stack, keywords, open-after-Apply, batch, bake history, storage): see **[HOWTO.md](../HOWTO.md)** in the repo root (English).
 
 ## Eerste keer
 
