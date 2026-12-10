@@ -1,16 +1,25 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
-Author: **Mc5** · Version **0.6.17** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.18** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
 
 **No other extension is required.** Image Layers is optional (only for **To layers**).
 
+## Not a replacement for Safelight’s own tools
+
+Studio is an **extra module** with **other possibilities** — it is **not** a substitute for Safelight’s built-in Develop extensions (Basic, Detail, Transform, Crop, masks, Heal, Colour LUT, History, …) or for Anthony’s live G’MIC panel.
+
+- Use Safelight’s own panels when you want non-destructive edits on the photo.
+- Use Studio when you want the large G’MIC filter catalogue, a filter stack, templates, batch bake, and a **new raster file** next to the original (optional Library stack + keywords + bake recipe).
+
+Both can live side by side in the same workflow.
+
 ## How to use
 
-Full English guide: **[HOWTO.md](HOWTO.md)** — install; Preferences (JPEG/PNG/TIFF, auto-stack, import keywords, sizes); Apply opens the new bake; filter stack vs Library stack; batch; bake history; what travels to another computer.
+Full English guide: **[HOWTO.md](HOWTO.md)** — role vs Safelight tools; Favorites / New / categories; Preferences (JPEG/PNG/TIFF, auto-stack, import keywords); Apply opens the new bake; filter stack vs Library stack; batch; bake history; what travels to another computer.
 
 ## Install
 
@@ -20,9 +29,18 @@ The folder name has to match the id. Restart Safelight.
 1. Open a photo in Develop, or select photos in the Library.
 2. Open the **G'MIC Studio** module.
 3. Click **Find G'MIC** (or **Choose gmic…**) and allow the program when Safelight asks.
-4. Pick a filter, adjust it, then **Preview** or **Apply**.
+4. Pick a filter (use **Favorites**, **New**, **All**, or a category chip; or search), adjust it, then **Preview** or **Apply**.
 
 **Apply** writes a new photo and leaves the original alone. Picking a filter from the list clears the stack (single-filter mode). **To layers** sends the result into Image Layers when that extension is installed.
+
+### Filter list: Favorites, New, categories
+
+Above the filter list:
+
+- **Favorites (N)** — filters you starred (☆ / ★ in the list). Always first.
+- **New (N)** — filters that appeared since the last catalogue update/reload. Left stripe + **new** mark. **Clear new marks** drops only the marks.
+- **All** — whole catalogue.
+- **Category chips** — G’MIC groups (Deformations, Artistic, Frames, …) and community author groups. One chip at a time; the list below shows only that group. Search further narrows the visible list.
 
 Optionally choose **Update filters**, then **Reload catalogue**, to pick up community filters (`gmic update` needs internet once).
 
@@ -45,6 +63,9 @@ Preferences shows this extension as **G'MIC Studio**.
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.18
+- README + HOWTO: Studio is an add-on module (not a replacement for Safelight’s own extensions); Favorites, New and category chips documented.
 
 ### 0.6.17
 - HOWTO.md documents Output format (JPEG/PNG/TIFF), auto-stack, import keywords, open-after-Apply, and the full Preferences set.

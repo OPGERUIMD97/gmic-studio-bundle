@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.17
+ * G'MIC Studio — Safelight top-level module  v0.6.18
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates, prefs and Keep EXIF live in
@@ -11,6 +11,7 @@
  * 3. Find / choose gmic once (permissions.programs)
  * 4. Pick a filter, Preview / Apply
  *
+ * v0.6.18: Docs: add-on module (not a Safelight-tools replacement); Favorites/New/categories.
  * v0.6.17: HOWTO covers output format, auto-stack, keywords, open-after-Apply.
  * v0.6.16: HOWTO.md in English; README links it as the how-to guide.
  * v0.6.15: Picking a filter from the list clears the stack (leave stack mode

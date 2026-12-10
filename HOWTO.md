@@ -1,6 +1,6 @@
 # How to use — G'MIC Studio
 
-Textual guide for version **0.6.17**. Id: `com.gmic.studio.api`.  
+Textual guide for version **0.6.18**. Id: `com.gmic.studio.api`.  
 Needs Safelight **3.2.6+** and the **`gmic`** program. No other extension is required.
 
 ---
@@ -20,6 +20,19 @@ After **Apply**, Studio (depending on Preferences) typically:
 
 ---
 
+## Not a replacement for Safelight’s own extensions
+
+Studio is an **additional** top-level module with **other capabilities**. It does **not** replace:
+
+- Safelight’s own Develop tools (Basic, Detail, Transform, Crop, masks, Heal, Colour LUT, History, …), or
+- Anthony’s live G’MIC panel (edits that stay on the Develop photo).
+
+Those stay non-destructive (or live) on the photo. Studio is for the wide G’MIC catalogue, chaining filters in a stack, templates, batch, and **baking a new file** beside the original. Use both in the same workflow when that fits.
+
+Also not required: Anthony’s G’MIC extension. Optional: **Image Layers** (only for **To layers**).
+
+---
+
 ## Install (short)
 
 1. Copy the contents of `module-api/` into Safelight’s plugins folder as `com.gmic.studio.api`.
@@ -27,21 +40,43 @@ After **Apply**, Studio (depending on Preferences) typically:
 3. Install `gmic` on that machine (`brew install gmic` on Mac, or the package from [gmic.eu](https://gmic.eu)).
 4. Open **G'MIC Studio**, click **Find G'MIC** (or **Choose gmic…**), and allow the program once.
 
-Optional: **Image Layers** — only needed for the **To layers** button. Anthony’s G’MIC panel is **not** required.
-
 ---
 
 ## First steps
 
 1. Open a photo in Develop, or select photos in the Library.
 2. Switch to the **G'MIC Studio** module.
-3. Search or pick a filter in the list on the left.
+3. Use the chips and search on the left (see below), then pick a filter.
 4. Adjust parameters on the right.
 5. **Preview** = smaller/faster sample. **Apply to photo** = full render + import as a new photo.
 
 **■ Stop** cancels a running Preview, Apply, or batch.
 
 **Keep EXIF** (checkbox next to Apply, in the module — not in Preferences) copies camera / lens / exposure / capture date from the source onto the new JPEG/PNG when possible. TIFF is left as G’MIC wrote it. Default: on.
+
+---
+
+## Filter list: Favorites, New, categories
+
+Left side of Studio: search box, then chips, then the filter list.
+
+### Special chips (always first)
+
+| Chip | Meaning |
+|------|---------|
+| **Favorites (N)** | Filters you marked with ★. Click ☆ on a row to add, ★ to remove. Count = how many favorites. |
+| **New (N)** | Filters that were not in the catalogue last time you loaded/updated it (after **Update filters** or **↻ Reload catalogue**). New rows can show a coloured left stripe and a **new** mark. **Clear new marks** removes only those marks — not the filters. |
+| **All** | Entire catalogue (still filtered by the search box if you typed something). |
+
+### Category chips
+
+The other chips are G’MIC **categories** from the catalogue, for example Deformations, Artistic, Frames, Colors, Contours, plus community / author groups (names such as Joan Rake, Reptorian, …).
+
+- Click one chip → the list shows **only** that category.
+- The active chip is highlighted.
+- Type in **Search filters…** to narrow the list you currently see (Favorites, New, All, or one category).
+
+Greyed-out filters cannot be driven by Studio; Apply stays disabled for those.
 
 ---
 
