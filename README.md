@@ -1,9 +1,13 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
-Author: **Mc5** · Version **0.6.20** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.21** · License GPL-3.0-or-later
 
 ![G'MIC Studio](docs/screenshots/gmic-studio.jpg)
+
+Filter stack example — four Page Curls + Frame [Blur]:
+
+![G'MIC Studio stack](docs/screenshots/gmic-studio-stack.jpg)
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
@@ -74,6 +78,9 @@ Preferences shows this extension as **G'MIC Studio**.
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.21
+- Stack screenshot (four Page Curls + Frame) in docs / README.
 
 ### 0.6.20
 - Public GitHub release; screenshot in README / docs.
