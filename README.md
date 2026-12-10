@@ -1,10 +1,16 @@
 # G'MIC Studio for Safelight
 
-Filter browser, parameter stack, templates and batch apply.
-Author: **Mc5** · Version **0.6.10** · License GPL-3.0-or-later
+Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
+Author: **Mc5** · Version **0.6.15** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
+
+**No other extension is required.** Image Layers is optional (only for **To layers**).
+
+## How to use
+
+Full Dutch guide: **[HOWTO.md](HOWTO.md)** — install, één filter vs stack, batch, bake-geschiedenis, preview vs Apply, en wat er wel/niet meegaat naar een andere computer.
 
 ## Install
 
@@ -16,30 +22,45 @@ The folder name has to match the id. Restart Safelight.
 3. Click **Find G'MIC** (or **Choose gmic…**) and allow the program when Safelight asks.
 4. Pick a filter, adjust it, then **Preview** or **Apply**.
 
-**Apply** writes a new photo and leaves the original alone. **To layers** sends the result into Image Layers when that extension is installed.
+**Apply** writes a new photo and leaves the original alone. Picking a filter from the list clears the stack (single-filter mode). **To layers** sends the result into Image Layers when that extension is installed.
 
 Optionally choose **Update filters**, then **Reload catalogue**, to pick up community filters (`gmic update` needs internet once).
 
-## Settings
+## Where data lives
 
-Preferences shows this extension as **G'MIC Studio**. Output format, quality, file name and import keywords live there.
+| Data | Location | Other computer? |
+|------|----------|-----------------|
+| Bake recipes | Project `.safelight/blobs/` (`gmic-studio.bake-history`) | Yes, with the same project |
+| Bake files + Library stack | Photo files + project catalogue | Yes, with that project |
+| Templates, favorites, stack UI, prefs, Keep EXIF | `api.settings` on that machine | No — per machine |
+| Filter catalogue cache | `localStorage` on that machine | No — rebuilt as needed |
 
-Favorites, the stack, templates and those settings are stored under:
-
-- `com.gmic.studio.filterMemory`
-- `com.gmic.studio.favorites`
-- `com.gmic.studio.filterStack`
-- `com.gmic.studio.stackTemplates`
-- `com.gmic.studio.prefs`
-- `com.gmic.studio.catalogueCache.v1`
+Preferences shows this extension as **G'MIC Studio**.
 
 ## See also
 
+- `HOWTO.md` — handleiding / how to use
 - `REQUIREMENTS.md` — Safelight and the `gmic` binary
-- `module-api/README.md` — stap-voor-stap: chips, zoom, stack en de rest
+- `module-api/README.md` — UI details (chips, zoom, stack)
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.15
+- Picking a filter from the list clears the stack, so search → click leaves stack mode and runs that single filter.
+- HOWTO.md — textual handleiding.
+
+### 0.6.14
+- Apply/batch freezes the source photo at start; while busy, filmstrip selection snaps back so a mid-bake switch cannot attach the result (and bake recipe) to another photo.
+
+### 0.6.13
+- Bake history follows the **focused Library photo**, not a leftover Develop photo id (that made one source's recipes appear on every other photo).
+
+### 0.6.12
+- Bake recipes are **per photo** (like Watermark): open the source to see them; a bake result does not show the source's list. Switching photos clears the panel before loading.
+
+### 0.6.11
+- **Bake history** on the source photo: each Apply stores the filter stack (or single filter) used. Load it again, adjust, Apply for a new bake. Bakins stay in the Library stack with the source; that stack is kept expanded.
 
 ### 0.6.10
 - After Apply stacks the new photo with its source, that Library stack is expanded. A collapsed stack showed only the cover, so the open result looked unselected.

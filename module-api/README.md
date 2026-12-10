@@ -1,8 +1,10 @@
 # G'MIC Studio
 
-Filterbrowser, voorbeeld, stack en Apply. `gmic` draait via Safelight `api.programs` (3.2.6 of nieuwer). Apply schrijft een nieuw bestand. Het origineel blijft staan.
+Filterbrowser, voorbeeld, stack, Apply en bake-recepten. `gmic` draait via Safelight `api.programs` (3.2.6 of nieuwer). Apply schrijft een nieuw bestand. Het origineel blijft staan.
 
 Geen andere extensie is nodig. **To layers** verschijnt alleen als Image Layers aanstaat.
+
+Volledige handleiding (installatie, batch, bake-geschiedenis, opslag op een andere PC): zie **[HOWTO.md](../HOWTO.md)** in de repo-root.
 
 ## Eerste keer
 
@@ -31,7 +33,7 @@ De chips zitten boven de lijst. Eén klik kiest een groep. De lijst eronder toon
 
 In de lijst:
 
-- Klik de naam om het filter te kiezen. Dat overschrijft een stap in de stack niet.
+- Klik de naam om het filter te kiezen. Dat **leegt de stack** en gaat naar één filter. Een stap in de stack bewerken: die stap rechts aanklikken.
 - **☆** zet het filter bij Favorites. **★** haalt het eraf.
 - Een grijs filter kan Studio niet sturen. Apply blijft daar uit.
 - Het zoekveld filtert de lijst die je nu ziet.
@@ -124,6 +126,10 @@ Sommige filters vragen een tweede foto. Dan verschijnt **Main + other layer**. S
 
 Bij een paar filters, zoals Poincaré Disk, staat **Experiment Lab**. Zet de assen aan die mogen variëren. **Run grid** maakt het rooster van die assen. **Run random** trekt steekproeven. De lab verandert het filter zelf niet.
 
+## Bake-geschiedenis
+
+Na Apply bewaart Studio het recept op de **bronfoto** (project `.safelight/blobs/`). Open die bron in de Library om de lijst te zien; een bake-resultaat toont die lijst niet. Recept laden → aanpassen → opnieuw Apply.
+
 ## Opslag
 
-Favorites, de stack, sjablonen en de voorkeuren staan onder `com.gmic.studio.*` (`filterMemory`, `favorites`, `filterStack`, `stackTemplates`, `prefs`, `catalogueCache.v1`). Er zijn geen `com.gmic.studio.api.*` sleutels.
+Favorites, de stack, sjablonen en de voorkeuren staan in `api.settings` op die machine (`filterMemory`, `favorites`, `filterStack`, `stackTemplates`, prefs, Keep EXIF). De filtercatalogus-cache blijft `localStorage`. Bake-recepten zitten in het project (`.safelight/blobs/`), niet in localStorage.

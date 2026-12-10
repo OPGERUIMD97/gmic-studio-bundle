@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.10
+ * G'MIC Studio — Safelight top-level module  v0.6.15
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates, prefs and Keep EXIF live in
@@ -11,6 +11,17 @@
  * 3. Find / choose gmic once (permissions.programs)
  * 4. Pick a filter, Preview / Apply
  *
+ * v0.6.15: Picking a filter from the list clears the stack (leave stack mode
+ *          for a single filter after search/click).
+ * v0.6.14: Freeze Apply/batch source photoId at start; while busy, filmstrip
+ *          selection snaps back so a mid-bake switch cannot attach the result
+ *          (and bake recipe) to another photo.
+ * v0.6.13: Bake history follows Library active/selection, not a stale Develop
+ *          photoId — that made photo A's recipes look glued to B–Z.
+ * v0.6.12: Bake history is strictly per photo (like Watermark): only the open
+ *          photo's own recipes show. Switching photos clears the list first.
+ * v0.6.11: Bake history on the source photo (reload stack/settings, bake again).
+ *          Keep the Library stack expanded when a source has several bakins.
  * v0.6.1-api: Send the result back to Image Layers (safelight-image-layers.inbox).
  * v0.6.0-api: First api.programs backend (no HTTP bridge).
  * v0.5.1: Stack rail on the right; Add fills empty slot (no overwrite); same-name templates replace.
@@ -41,6 +52,7 @@ import { createProgramsBackend } from "./programs-backend.js";
 import { createPersist } from "./persist.js";
 import { createStack } from "./stack.js";
 import { createTheme } from "./theme.js";
+import { createBakeHistory } from "./bake-history.js";
 
 export function activate(api) {
   const React = api.react;
@@ -97,6 +109,7 @@ export function activate(api) {
 
   const persist = createPersist(api);
   const stackApi = createStack(persist);
+  const bakeHistory = createBakeHistory(api);
   const FAVORITES_CAT = "Favorites";
   const NEW_CAT = "New";
   const GRID_PX_MIN = 8;
@@ -280,6 +293,13 @@ export function activate(api) {
     return [];
   }
 
+  function cloneValues(values) {
+    try {
+      return JSON.parse(JSON.stringify(values || {}));
+    } catch (e) {
+      return Object.assign({}, values || {});
+    }
+  }
   function newStackSlotId() { return stackApi.newStackSlotId(); }
   function normalizeStackStep(raw) { return stackApi.normalizeStackStep(raw); }
   function loadFilterStack() { return stackApi.loadFilterStack(); }
@@ -1220,20 +1240,106 @@ export function activate(api) {
   /**
    * A new stack opens collapsed, so the Library shows only the cover and the
    * selected result looks like nothing is selected. Expand it for this session.
+   * Retry a few times: setStack can lag before stackId lands on the photo.
    */
   function expandLibraryStack(stackId) {
     var id = stackId != null ? String(stackId) : "";
     if (!id) return;
+    function tryExpand() {
+      try {
+        var uiStore = api.stores && api.stores.useUIStore;
+        var ui = uiStore && typeof uiStore.getState === "function" ? uiStore.getState() : null;
+        if (!ui || typeof ui.toggleStack !== "function") return false;
+        var open = ui.expandedStacks;
+        var already = !!(open && typeof open.has === "function" && open.has(id));
+        if (!already) ui.toggleStack(id);
+        console.log("[gmic-studio-api] stack", already ? "already open" : "expanded", id.slice(0, 8) + "…");
+        return true;
+      } catch (e) {
+        console.warn("[gmic-studio-api] expand stack failed", e);
+        return false;
+      }
+    }
+    tryExpand();
+    [80, 220, 600].forEach(function (ms) {
+      setTimeout(tryExpand, ms);
+    });
+  }
+
+  /** Keep a photo's Library stack open when it has bakins (or any stack members). */
+  function ensurePhotoStackVisible(photoId) {
+    var want = photoId != null ? String(photoId) : "";
+    if (!want) return;
+    var photo = photoRecordForId(want);
+    if (photo && photo.stackId) {
+      expandLibraryStack(String(photo.stackId));
+      return;
+    }
+    void stackIdAfterWrite(want).then(function (sid) {
+      if (sid) expandLibraryStack(sid);
+    });
+  }
+
+  function snapshotBakeRecipe(opts) {
+    var stackSteps = enabledStackSteps(opts && opts.filterStack != null ? opts.filterStack : []);
+    var filter = opts && opts.filter;
+    var values = opts && opts.values;
+    var label =
+      (opts && opts.label) ||
+      (stackSteps.length ? stackFilterLabel(stackSteps) : (filter && filter.name) || "G'MIC bake");
+    var single = null;
+    if (!stackSteps.length && filter) {
+      single = {
+        filterId: filter.id != null ? String(filter.id) : "",
+        command: filter.command != null ? String(filter.command) : "",
+        name: filter.name != null ? String(filter.name) : "Filter",
+        values: cloneJsonSafe(values || {}),
+      };
+    }
+    return {
+      label: label,
+      filterStack: stackSteps.length ? cloneJsonSafe(stackSteps) : [],
+      single: single,
+      outputFormat: setting("outputFormat", "jpg"),
+      applyMaxEdge: Number(setting("applyMaxEdge", 0)) || 0,
+    };
+  }
+
+  function cloneJsonSafe(value) {
+    if (value == null) return null;
+    if (typeof value !== "object") return value;
+    return cloneValues(value);
+  }
+
+  /**
+   * Force Library/filmstrip selection onto one photo (sync).
+   * Used after Apply and to keep the source locked while Apply/batch runs.
+   */
+  function forceSelectPhoto(photoId) {
+    var id = photoId != null ? String(photoId) : "";
+    if (!id) return false;
     try {
-      var uiStore = api.stores && api.stores.useUIStore;
-      var ui = uiStore && typeof uiStore.getState === "function" ? uiStore.getState() : null;
-      if (!ui || typeof ui.toggleStack !== "function") return;
-      var open = ui.expandedStacks;
-      var already = !!(open && typeof open.has === "function" && open.has(id));
-      if (!already) ui.toggleStack(id);
-      console.log("[gmic-studio-api] stack", already ? "already open" : "expanded", id.slice(0, 8) + "…");
+      var storeApi = api.stores && api.stores.useCatalogStore;
+      var store = storeApi && typeof storeApi.getState === "function" ? storeApi.getState() : null;
+      if (store) {
+        if (typeof store.selectAll === "function") {
+          store.selectAll([id]);
+        } else if (typeof storeApi.setState === "function") {
+          storeApi.setState({
+            selectedIds: new Set([id]),
+            activePhotoId: id,
+          });
+        }
+        if (typeof store.setActivePhoto === "function") {
+          try { store.setActivePhoto(id); } catch (eAct) { /* ignore */ }
+        }
+      }
+      if (api.catalog && typeof api.catalog.selectPhotos === "function") {
+        try { api.catalog.selectPhotos([id]); } catch (eSel) { /* ignore */ }
+      }
+      return true;
     } catch (e) {
-      console.warn("[gmic-studio-api] expand stack failed", e);
+      return false;
     }
   }
 
@@ -1250,27 +1356,7 @@ export function activate(api) {
       // Brief yield so import/scan can finish indexing the new row.
       await new Promise(function (r) { setTimeout(r, 50); });
 
-      var storeApi = api.stores && api.stores.useCatalogStore;
-      var store = storeApi && typeof storeApi.getState === "function" ? storeApi.getState() : null;
-      if (store) {
-        if (typeof store.selectAll === "function") {
-          store.selectAll([id]);
-        } else if (typeof storeApi.setState === "function") {
-          storeApi.setState({
-            selectedIds: new Set([id]),
-            activePhotoId: id,
-          });
-        } else if (typeof store.setActivePhoto === "function") {
-          store.setActivePhoto(id);
-        }
-        if (typeof store.setActivePhoto === "function") {
-          try { store.setActivePhoto(id); } catch (eAct) { /* ignore */ }
-        }
-      }
-
-      if (api.catalog && typeof api.catalog.selectPhotos === "function") {
-        try { api.catalog.selectPhotos([id]); } catch (eSel) { /* ignore */ }
-      }
+      forceSelectPhoto(id);
 
       if (api.navigation && typeof api.navigation.goTo === "function") {
         try { await api.navigation.goTo("develop"); } catch (eNav) {
@@ -1790,14 +1876,28 @@ export function activate(api) {
    * Import Apply outputs into the catalogue.
    * @param {Array} blobsAndNames
    * @param {boolean|object} openFirstOrOpts — true/false (legacy) or
-   *   { open?: boolean } — when open is false, never navigate to Library/Develop.
+   *   { open?: boolean, recipe?: object } — when open is false, never navigate
+   *   to Library/Develop. recipe is stored on the source photo as bake history.
    */
   async function importResults(blobsAndNames, openFirstOrOpts) {
     if (!blobsAndNames.length) return { imported: 0, ids: [] };
-    var openFirst =
-      typeof openFirstOrOpts === "object" && openFirstOrOpts
-        ? !!openFirstOrOpts.open
-        : !!openFirstOrOpts;
+    var opts =
+      typeof openFirstOrOpts === "object" && openFirstOrOpts ? openFirstOrOpts : null;
+    var openFirst = opts ? !!opts.open : !!openFirstOrOpts;
+    var recipeOpt = opts && opts.recipe ? opts.recipe : null;
+
+    async function rememberBake(sourceId, resultIds) {
+      if (!recipeOpt || !sourceId || !(resultIds && resultIds.length)) return;
+      try {
+        await bakeHistory.record(
+          sourceId,
+          Object.assign({}, recipeOpt, { resultIds: resultIds })
+        );
+        ensurePhotoStackVisible(sourceId);
+      } catch (e) {
+        console.warn("[gmic-studio-api] bake history record failed", e);
+      }
+    }
 
     var outCfg = outputConfig();
     var used = Object.create(null);
@@ -1907,6 +2007,9 @@ export function activate(api) {
           }
         }
         await copyCaptureMetadataWhenSettled(metaPairs);
+        if (srcForStack && resolvedIds.length) {
+          await rememberBake(srcForStack, resolvedIds);
+        }
         return {
           imported: savedNames.length,
           ids: resolvedIds,
@@ -1958,6 +2061,9 @@ export function activate(api) {
       if (openFirst && ids[0]) {
         var opened = await openImportedPhoto(ids[0]);
         console.log("[gmic-studio-api] importFiles openFirst", ids[0], opened ? "ok" : "failed");
+      }
+      if (importSrcId && ids.length) {
+        await rememberBake(importSrcId, ids);
       }
       return { imported: ids.length, ids: ids, errors: fail, via: "importFiles" };
     }
@@ -2427,6 +2533,22 @@ export function activate(api) {
     return developPhotoId() || getActivePhotoId() || (getSelectedPhotoIds()[0] || "");
   }
 
+  /**
+   * Photo whose bake recipes the panel shows.
+   * Prefer Library focus/selection. developPhotoId() stays on the last Develop
+   * photo while you click others in the grid — that made one bake list stick
+   * to every photo.
+   */
+  function bakeHistoryPhotoId() {
+    var active = getActivePhotoId();
+    var selected = getSelectedPhotoIds();
+    if (active && selected.indexOf(active) >= 0) return active;
+    if (selected.length === 1) return selected[0];
+    if (active) return active;
+    if (selected[0]) return selected[0];
+    return developPhotoId() || "";
+  }
+
   function bytesToB64(bytes) {
     var chunk = 0x8000;
     var parts = [];
@@ -2557,6 +2679,8 @@ export function activate(api) {
     const [renameTplId, setRenameTplId] = useState(null);
     const [renameDraft, setRenameDraft] = useState("");
     const [keepExif, setKeepExif] = useState(function () { return keepExifOn(); });
+    const [bakeEntries, setBakeEntries] = useState([]);
+    const [bakePhotoId, setBakePhotoId] = useState("");
     const [layerOffer, setLayerOffer] = useState(null);
     const [layersPresent, setLayersPresent] = useState(imageLayersActive);
     useEffect(function () {
@@ -2584,7 +2708,10 @@ export function activate(api) {
     const previewGenRef = useRef(0);
     const previewDragRef = useRef(null); // { kind:'pan'|'point', ... }
     const lastSourceIdRef = useRef("");
+    const bakeSrcRef = useRef("");
     const busyRef = useRef(false);
+    /** Photo id locked for the whole Apply/batch — filmstrip cannot re-target import. */
+    const applyLockRef = useRef("");
     const selectedRef = useRef(null);
     const valuesRef = useRef({});
     const autoTimerRef = useRef(null);
@@ -3128,11 +3255,40 @@ export function activate(api) {
     useEffect(function () {
       function tick() {
         try {
+          var lockId = applyLockRef.current ? String(applyLockRef.current) : "";
+          if (lockId) {
+            var lockedIds = getSelectedPhotoIds();
+            var activeLock = getActivePhotoId() || "";
+            if (
+              activeLock !== lockId ||
+              lockedIds.length !== 1 ||
+              String(lockedIds[0] || "") !== lockId
+            ) {
+              forceSelectPhoto(lockId);
+              setStatus("Apply running — photo locked until done");
+            }
+            setSelCount(1);
+            return;
+          }
           var ids = getSelectedPhotoIds();
           setSelCount(ids.length);
           var id = ids[0] || "";
           if (id !== lastSourceIdRef.current) {
             void loadSourcePreview();
+          }
+          var bakeSrc = bakeHistoryPhotoId();
+          if (bakeSrc !== bakeSrcRef.current) {
+            bakeSrcRef.current = bakeSrc;
+            setBakePhotoId(bakeSrc);
+            // Clear immediately so photo B never keeps showing photo A's recipes.
+            setBakeEntries([]);
+            if (bakeSrc) {
+              ensurePhotoStackVisible(bakeSrc);
+              void bakeHistory.load(bakeSrc).then(function (doc) {
+                if (bakeSrcRef.current !== bakeSrc) return;
+                setBakeEntries((doc && doc.entries) || []);
+              });
+            }
           }
           var key = ids.join("|");
           if (key !== layerSelKeyRef.current) {
@@ -3211,6 +3367,7 @@ export function activate(api) {
       }
       if (abortRef.current) abortRef.current.abort();
       // Capture can't always be aborted — force UI unlock so Preview isn't stuck.
+      applyLockRef.current = "";
       setBusy(false);
       busyRef.current = false;
       setStatus("Stopped");
@@ -3376,9 +3533,12 @@ export function activate(api) {
         setStatus("Stack step not in catalogue: " + (step.name || step.command));
         return;
       }
+      var nextValues = Object.assign({}, defaultsFor(f), cloneValues(step.values));
       setStackEditSlotId(step.slotId);
       setSelectedId(f.id);
-      setValues(Object.assign({}, defaultsFor(f), cloneValues(step.values)));
+      selectedRef.current = f;
+      setValues(nextValues);
+      valuesRef.current = nextValues;
       if (f.category) setCategory(f.category);
     }
 
@@ -3424,6 +3584,94 @@ export function activate(api) {
       if (steps[0]) selectStackStep(steps[0].slotId, steps[0]);
       else setStackEditSlotId(null);
       setStatus("Loaded template · " + tpl.name + " (" + steps.length + " steps)");
+    }
+
+    /**
+     * Reload bake recipes for a photo. Only updates the panel when that photo
+     * is the one the Library is focused on — never pin another photo's list.
+     */
+    function refreshBakeEntries(photoId) {
+      var id = photoId != null ? String(photoId) : "";
+      var viewing = bakeHistoryPhotoId();
+      if (!id) {
+        if (!viewing) {
+          setBakeEntries([]);
+          setBakePhotoId("");
+          bakeSrcRef.current = "";
+        }
+        return;
+      }
+      // History was written on `id` (the bake source). Show it only if that
+      // photo is focused — not when the bake result is selected.
+      if (viewing && viewing !== id) {
+        setBakePhotoId(viewing);
+        bakeSrcRef.current = viewing;
+        setBakeEntries([]);
+        void bakeHistory.load(viewing).then(function (doc) {
+          if (bakeSrcRef.current !== viewing) return;
+          setBakeEntries((doc && doc.entries) || []);
+        });
+        return;
+      }
+      setBakePhotoId(id);
+      bakeSrcRef.current = id;
+      setBakeEntries([]);
+      void bakeHistory.load(id).then(function (doc) {
+        if (bakeSrcRef.current !== id) return;
+        setBakeEntries((doc && doc.entries) || []);
+      });
+    }
+
+    function loadBakeEntry(entry) {
+      if (!entry) return;
+      var steps = (entry.filterStack || []).map(normalizeStackStep).filter(Boolean).slice(0, STACK_MAX_STEPS);
+      if (steps.length) {
+        filterStackRef.current = steps;
+        setFilterStack(steps);
+        selectStackStep(steps[0].slotId, steps[0]);
+        setStatus("Loaded bake · " + entry.label + " — adjust, then Apply for a new bake");
+        ensurePhotoStackVisible(bakePhotoId || bakeHistoryPhotoId());
+        return true;
+      }
+      if (!entry.single) {
+        setStatus("That bake has no filter settings to load");
+        return false;
+      }
+      var singleStep = normalizeStackStep({
+        filterId: entry.single.filterId,
+        command: entry.single.command,
+        name: entry.single.name,
+        values: entry.single.values,
+        enabled: true,
+      });
+      var f = resolveStackFilter(singleStep, filters);
+      if (!f) {
+        setStatus("Bake filter not in catalogue: " + (entry.single.name || entry.single.command || "?"));
+        return false;
+      }
+      var nextValues = Object.assign({}, defaultsFor(f), cloneValues(entry.single.values || {}));
+      filterStackRef.current = [];
+      setFilterStack([]);
+      setStackEditSlotId(null);
+      setSelectedId(f.id);
+      selectedRef.current = f;
+      setValues(nextValues);
+      valuesRef.current = nextValues;
+      if (f.category) setCategory(f.category);
+      setStatus("Loaded bake · " + entry.label + " — adjust, then Apply for a new bake");
+      ensurePhotoStackVisible(bakePhotoId || bakeHistoryPhotoId());
+      return true;
+    }
+
+    function forgetBakeEntry(entryId) {
+      var id = bakePhotoId || bakeHistoryPhotoId();
+      var want = entryId != null ? String(entryId) : "";
+      if (!id || !want) return;
+      void bakeHistory.remove(id, want).then(function (ok) {
+        if (!ok) return;
+        refreshBakeEntries(id);
+        setStatus("Removed bake from history");
+      });
     }
 
     function deleteStackTemplate(tplId) {
@@ -3570,13 +3818,33 @@ export function activate(api) {
       var gen = ++previewGenRef.current;
       setBusy(true);
       busyRef.current = true;
+      // Freeze source before any await — filmstrip switch must not retarget import.
+      var layers = resolveLayerIds();
+      var firstFilter = useStack
+        ? resolveStackFilter(stackSteps[0], filters) || filter
+        : filter;
+      var firstVals = useStack ? (stackSteps[0].values || {}) : vals;
+      var lockedSourceId = "";
+      if (andImport) {
+        lockedSourceId =
+          (wantsSecondLayer(firstFilter, firstVals) && layers.front) ||
+          getSelectedPhotoIds()[0] ||
+          getActivePhotoId() ||
+          "";
+        applyLockRef.current = lockedSourceId || "";
+        if (lockedSourceId) forceSelectPhoto(lockedSourceId);
+      } else {
+        // Preview must not leave a cancelled Apply's filmstrip lock behind.
+        applyLockRef.current = "";
+      }
       setStatus(andImport ? "Applying…" : opts.auto ? "Auto-preview…" : "Previewing…");
       console.log(
         "[gmic-studio-api] run",
         andImport ? "apply" : opts.auto ? "auto-preview" : "preview",
         useStack
           ? ("stack×" + stackSteps.length + " · " + stackFilterLabel(stackSteps))
-          : (filter.command || filter.name)
+          : (filter.command || filter.name),
+        andImport && lockedSourceId ? "lock=" + lockedSourceId.slice(0, 8) : ""
       );
       try {
         var edge = andImport ? maxEdge("apply") : maxEdge("preview");
@@ -3584,13 +3852,8 @@ export function activate(api) {
         var bitDepth = andImport ? applyBitDepth() : 8;
         var keepAll = !!andImport;
         var pixelOpts = { bitDepth: bitDepth };
-        var layers = resolveLayerIds();
         var input = null;
         var input2 = null;
-        var firstFilter = useStack
-          ? resolveStackFilter(stackSteps[0], filters) || filter
-          : filter;
-        var firstVals = useStack ? (stackSteps[0].values || {}) : vals;
         if (wantsSecondLayer(firstFilter, firstVals)) {
           if (!layers.front || !layers.back) {
             throw new Error(
@@ -3602,6 +3865,8 @@ export function activate(api) {
           if (ac.signal.aborted) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
           setStatus("Loading back · " + photoLabel(layers.back) + "…");
           input2 = await blobForPhotoId(layers.back, edge || maxEdge("preview") || 1024, pixelOpts);
+        } else if (andImport && lockedSourceId) {
+          input = await blobForPhotoId(lockedSourceId, edge, pixelOpts);
         } else {
           input = await getInputBlob(edge, pixelOpts);
         }
@@ -3615,7 +3880,7 @@ export function activate(api) {
           "bitDepth=",
           bitDepth,
           "front=",
-          layers.front || "?",
+          layers.front || lockedSourceId || "?",
           "back=",
           layers.back || "—"
         );
@@ -3638,11 +3903,14 @@ export function activate(api) {
 
         if (andImport) {
           setStatus("Importing" + (blobs.length > 1 ? " " + blobs.length + " images…" : "…"));
-          var importId =
-            (wantsSecondLayer(firstFilter, firstVals) && layers.front) ||
-            getSelectedPhotoIds()[0] ||
-            null;
+          var importId = lockedSourceId || null;
           var outCfgApply = outputConfig();
+          var recipeApply = snapshotBakeRecipe({
+            filterStack: filterStackRef.current,
+            filter: filter,
+            values: vals,
+            label: resultName,
+          });
           var r = await importResults(
             blobs.map(function (b, i) {
               return {
@@ -3654,14 +3922,16 @@ export function activate(api) {
                 mime: outCfgApply.mime,
               };
             }),
-            { open: true }
+            { open: true, recipe: recipeApply }
           );
           if (r.imported) {
+            if (importId) refreshBakeEntries(importId);
             setStatus(
               "Imported " +
                 r.imported +
                 (r.via === "saveBeside" ? " (beside original)" : "") +
-                (r.ids && r.ids[0] ? " · opened (" + r.ids[0].slice(0, 8) + "…)" : "")
+                (r.ids && r.ids[0] ? " · opened (" + r.ids[0].slice(0, 8) + "…)" : "") +
+                " · bake saved on source"
             );
           } else if (r.downloaded) setStatus("Downloaded to your Downloads folder");
           else setStatus("Import produced no photo");
@@ -3687,6 +3957,7 @@ export function activate(api) {
       } finally {
         if (abortRef.current === ac) {
           abortRef.current = null;
+          applyLockRef.current = "";
           setBusy(false);
           busyRef.current = false;
         }
@@ -3837,6 +4108,9 @@ export function activate(api) {
       var frozenValues = JSON.parse(JSON.stringify(valuesRef.current || {}));
       var frozenStack = JSON.parse(JSON.stringify(filterStackRef.current || []));
       var frozenFilter = selectedRef.current;
+      // Keep filmstrip from wandering mid-batch (import targets are already frozen).
+      applyLockRef.current = ids[0] || "";
+      if (applyLockRef.current) forceSelectPhoto(applyLockRef.current);
       try {
         var sharedBack = null;
         if (useLayer2 && backId) {
@@ -3900,6 +4174,12 @@ export function activate(api) {
           var item = pendingImports[j];
           setStatus("Importing " + (j + 1) + "/" + pendingImports.length + "…");
           try {
+            var recipeBatch = snapshotBakeRecipe({
+              filterStack: frozenStack,
+              filter: frozenFilter,
+              values: frozenValues,
+              label: item.filterName || label,
+            });
             var r = await importResults(
               item.blobs.map(function (b, pi) {
                 return {
@@ -3912,7 +4192,7 @@ export function activate(api) {
                   mime: outCfgBatch.mime,
                 };
               }),
-              { open: false }
+              { open: false, recipe: recipeBatch }
             );
             imported += r.imported || r.downloaded || 0;
             if (r.errors && r.errors.length) importFailed += r.errors.length;
@@ -3944,6 +4224,7 @@ export function activate(api) {
         setStatus("Batch error: " + err.message);
       } finally {
         if (abortRef.current === ac) abortRef.current = null;
+        applyLockRef.current = "";
         setBusy(false);
         busyRef.current = false;
       }
@@ -4058,7 +4339,9 @@ export function activate(api) {
                 key: f.id,
                 "data-filter-id": f.id,
                 onClick: function () {
-                  if (f.id === selectedId) return;
+                  var hadStack = filterStackRef.current.length > 0;
+                  // Same filter with an empty stack: nothing to do.
+                  if (f.id === selectedId && !hadStack) return;
                   // Always allow switching filters — abort in-flight preview/apply first.
                   if (autoTimerRef.current) {
                     clearTimeout(autoTimerRef.current);
@@ -4067,8 +4350,12 @@ export function activate(api) {
                   if (abortRef.current) abortRef.current.abort();
                   setBusy(false);
                   busyRef.current = false;
-                  // Detach from stack edit so picking a filter does not overwrite a slot.
+                  // Leave stack mode: list pick = single filter, not keep running the stack.
                   setStackEditSlotId(null);
+                  if (hadStack) {
+                    filterStackRef.current = [];
+                    setFilterStack([]);
+                  }
                   setSelectedId(f.id);
                 },
                 style: {
@@ -5784,6 +6071,115 @@ export function activate(api) {
                   "div",
                   { style: { fontSize: T.textSm, color: T.textMuted } },
                   "No saved templates yet."
+                ),
+            React.createElement("hr", {
+              style: { border: "none", borderTop: "1px solid " + T.border, margin: "4px 0" },
+            }),
+            React.createElement(
+              "div",
+              { style: { fontSize: T.textSm, fontWeight: 600, color: T.textMuted } },
+              "Bakes on this photo" +
+                (bakeEntries.length ? " · " + bakeEntries.length : "")
+            ),
+            React.createElement(
+              "div",
+              { style: { fontSize: T.textXs, color: T.textMuted, lineHeight: 1.35 } },
+              bakePhotoId
+                ? "Photo: " + (photoLabelQuick(bakePhotoId) || bakePhotoId.slice(0, 8) + "…")
+                : "No photo focused."
+            ),
+            React.createElement(
+              "div",
+              { style: { fontSize: T.textXs, color: T.textMuted, lineHeight: 1.35 } },
+              bakeHistory.canStore()
+                ? "Recipes for the focused Library photo only. A bake result stays empty until you bake from it."
+                : "Needs Safelight photo data (develop.getPhotoData) to remember bakes."
+            ),
+            bakePhotoId && bakeEntries.length
+              ? React.createElement(
+                  "div",
+                  { style: { display: "flex", flexDirection: "column", gap: 4, maxHeight: 200, overflow: "auto" } },
+                  bakeEntries.map(function (entry) {
+                    return React.createElement(
+                      "div",
+                      {
+                        key: entry.id,
+                        style: {
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 4,
+                          padding: "6px 8px",
+                          borderRadius: 4,
+                          border: "1px solid " + T.border,
+                          background: T.surface1 || T.surface0,
+                        },
+                      },
+                      React.createElement(
+                        "div",
+                        { style: { fontSize: T.textSm, fontWeight: 600, lineHeight: 1.3 } },
+                        entry.label
+                      ),
+                      React.createElement(
+                        "div",
+                        { style: { fontSize: T.textXs, color: T.textMuted } },
+                        bakeHistory.formatWhen(entry.at) +
+                          (entry.resultIds && entry.resultIds.length
+                            ? " · " + entry.resultIds.length + " result" + (entry.resultIds.length === 1 ? "" : "s")
+                            : "")
+                      ),
+                      React.createElement(
+                        "div",
+                        { style: { display: "flex", gap: 6 } },
+                        React.createElement(
+                          UiButton,
+                          {
+                            onClick: function () { loadBakeEntry(entry); },
+                            disabled: busy,
+                            title: "Put this bake's filters back into Studio",
+                          },
+                          "Load"
+                        ),
+                        React.createElement(
+                          UiButton,
+                          {
+                            onClick: function () {
+                              loadBakeEntry(entry);
+                              setTimeout(function () { run(true); }, 40);
+                            },
+                            disabled: busy,
+                            title: "Load this bake and Apply again (new file in the stack)",
+                          },
+                          "Bake again"
+                        ),
+                        React.createElement(
+                          "button",
+                          {
+                            type: "button",
+                            disabled: busy,
+                            title: "Remove from this photo's history (does not delete the baked file)",
+                            onClick: function () { forgetBakeEntry(entry.id); },
+                            style: {
+                              border: "none",
+                              background: "transparent",
+                              cursor: "pointer",
+                              color: T.textMuted,
+                              padding: 0,
+                              fontSize: T.textSm,
+                              marginLeft: "auto",
+                            },
+                          },
+                          "×"
+                        )
+                      )
+                    );
+                  })
+                )
+              : React.createElement(
+                  "div",
+                  { style: { fontSize: T.textSm, color: T.textMuted } },
+                  bakePhotoId
+                    ? "Nothing stored on this photo. Apply from it to add a recipe here."
+                    : "Open a photo to see recipes stored on it."
                 )
           )
         ),
