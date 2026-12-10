@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
-Author: **Mc5** · Version **0.6.18** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.19** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
@@ -17,9 +17,18 @@ Studio is an **extra module** with **other possibilities** — it is **not** a s
 
 Both can live side by side in the same workflow.
 
+## Preview vs Apply output
+
+The Studio preview is **not** guaranteed to match the baked file pixel-for-pixel.
+
+- Preview uses a smaller long edge (default **1024**) and **8-bit**.
+- Apply uses full size (or your Apply-size limit) and **8-bit JPEG** or **16-bit PNG/TIFF**.
+
+Filters that depend on edges or scale (cartoon, graphic novel, pencil, …) often look different at full resolution. That is expected. Details: **[HOWTO.md](HOWTO.md)#preview-vs-apply**.
+
 ## How to use
 
-Full English guide: **[HOWTO.md](HOWTO.md)** — role vs Safelight tools; Favorites / New / categories; Preferences (JPEG/PNG/TIFF, auto-stack, import keywords); Apply opens the new bake; filter stack vs Library stack; batch; bake history; what travels to another computer.
+Full English guide: **[HOWTO.md](HOWTO.md)** — role vs Safelight tools; Favorites / New / categories; Preferences (JPEG/PNG/TIFF, auto-stack, import keywords); preview vs Apply; Apply opens the new bake; filter stack vs Library stack; batch; bake history; what travels to another computer.
 
 ## Install
 
@@ -63,6 +72,9 @@ Preferences shows this extension as **G'MIC Studio**.
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.19
+- README calls out that Studio preview can differ from the baked Apply output (size / bit depth).
 
 ### 0.6.18
 - README + HOWTO: Studio is an add-on module (not a replacement for Safelight’s own extensions); Favorites, New and category chips documented.

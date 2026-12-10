@@ -1,6 +1,6 @@
 # How to use — G'MIC Studio
 
-Textual guide for version **0.6.18**. Id: `com.gmic.studio.api`.  
+Textual guide for version **0.6.19**. Id: `com.gmic.studio.api`.  
 Needs Safelight **3.2.6+** and the **`gmic`** program. No other extension is required.
 
 ---
@@ -201,6 +201,8 @@ After a successful Apply, Studio stores on the **source photo** which filter or 
 
 ## Preview vs Apply
 
+**The preview is a fast sample. The Apply / bake is the real output.** They can (and often do) look different — that is expected, not a bug.
+
 | | Preview | Apply / bake |
 |---|---|---|
 | Size | Scaled down (default long edge 1024) | Full photo (`Apply size` 0) or your limit |
@@ -208,7 +210,7 @@ After a successful Apply, Studio stores on the **source photo** which filter or 
 | File | None | New catalogue photo (jpg / png / tif) |
 | Stack / keywords / open | No | Yes (per Preferences / Apply path above) |
 
-Filters that depend on edges (cartoon, graphic novel, pencil, …) can look different at full resolution than in the preview. That is expected.
+Filters that depend on edges or image scale (cartoon, graphic novel, pencil, deformations, …) recalculate at the Apply resolution, so outlines, grain and contrast can change versus the Studio preview. Raise Preview size in Preferences if you want a closer (slower) preview; it still will not be identical to a full-size 16-bit bake.
 
 ---
 
