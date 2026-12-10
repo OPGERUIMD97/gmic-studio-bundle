@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
-Author: **Mc5** · Version **0.6.15** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.16** · License GPL-3.0-or-later
 
 The extension lives in `module-api/`. Its id is `com.gmic.studio.api`.
 It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2.6 or newer.
@@ -10,7 +10,7 @@ It runs the `gmic` program through Safelight `api.programs`. Needs Safelight 3.2
 
 ## How to use
 
-Full Dutch guide: **[HOWTO.md](HOWTO.md)** — install, één filter vs stack, batch, bake-geschiedenis, preview vs Apply, en wat er wel/niet meegaat naar een andere computer.
+Full English guide: **[HOWTO.md](HOWTO.md)** — install, single filter vs stack, batch, bake history, preview vs Apply, and what does / does not travel to another computer.
 
 ## Install
 
@@ -39,16 +39,19 @@ Preferences shows this extension as **G'MIC Studio**.
 
 ## See also
 
-- `HOWTO.md` — handleiding / how to use
+- **[HOWTO.md](HOWTO.md)** — how to use (English)
 - `REQUIREMENTS.md` — Safelight and the `gmic` binary
 - `module-api/README.md` — UI details (chips, zoom, stack)
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
 
+### 0.6.16
+- HOWTO.md rewritten in English; README points to it as the how-to guide.
+
 ### 0.6.15
 - Picking a filter from the list clears the stack, so search → click leaves stack mode and runs that single filter.
-- HOWTO.md — textual handleiding.
+- HOWTO.md — textual how-to.
 
 ### 0.6.14
 - Apply/batch freezes the source photo at start; while busy, filmstrip selection snaps back so a mid-bake switch cannot attach the result (and bake recipe) to another photo.

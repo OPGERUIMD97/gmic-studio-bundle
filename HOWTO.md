@@ -1,137 +1,137 @@
-# Handleiding — G'MIC Studio
+# How to use — G'MIC Studio
 
-Tekstuele how-to voor versie **0.6.15**. Id: `com.gmic.studio.api`.  
-Safelight **3.2.6+**, programma **`gmic`**. Geen andere extensie verplicht.
-
----
-
-## Wat doet deze module?
-
-Studio laat je G’MIC-filters kiezen, een voorbeeld zien, en het resultaat als **nieuwe foto** in je catalogus zetten. Het origineel blijft staan. Je kunt één filter gebruiken, of een **stack** (meerdere filters achter elkaar), sjablonen bewaren, en een selectie in batch verwerken.
+Textual guide for version **0.6.16**. Id: `com.gmic.studio.api`.  
+Needs Safelight **3.2.6+** and the **`gmic`** program. No other extension is required.
 
 ---
 
-## Installatie (kort)
+## What this module does
 
-1. Zet de inhoud van `module-api/` in de Safelight-pluginsmap als map `com.gmic.studio.api`.
-2. Herstart Safelight.
-3. Installeer `gmic` op die machine (`brew install gmic` op de Mac, of het pakket van [gmic.eu](https://gmic.eu)).
-4. Open **G'MIC Studio**, klik **Find G'MIC** (of **Choose gmic…**) en sta het programma één keer toe.
-
-Optioneel: **Image Layers** — alleen nodig voor de knop **To layers**.
+Studio lets you pick G’MIC filters, preview them, and write the result as a **new photo** in your catalogue. The original stays untouched. You can run a single filter, a **stack** (several filters in sequence), save templates, and batch-process a Library selection.
 
 ---
 
-## Eerste stappen
+## Install (short)
 
-1. Open een foto in Develop, of selecteer foto’s in de Library.
-2. Ga naar de module **G'MIC Studio**.
-3. Zoek of kies een filter in de lijst links.
-4. Zet de parameters rechts.
-5. **Preview** = voorbeeld (kleiner, sneller). **Apply to photo** = volle render + import als nieuwe foto.
+1. Copy the contents of `module-api/` into Safelight’s plugins folder as `com.gmic.studio.api`.
+2. Restart Safelight.
+3. Install `gmic` on that machine (`brew install gmic` on Mac, or the package from [gmic.eu](https://gmic.eu)).
+4. Open **G'MIC Studio**, click **Find G'MIC** (or **Choose gmic…**), and allow the program once.
 
-**■ Stop** breekt een lopende Preview, Apply of batch af.
-
-**Keep EXIF** (naast Apply) kopieert camera/lens/belichting/opnamedatum van de bron naar de nieuwe JPEG/PNG.
+Optional: **Image Layers** — only needed for the **To layers** button.
 
 ---
 
-## Eén filter versus de stack
+## First steps
 
-### Eén filter
+1. Open a photo in Develop, or select photos in the Library.
+2. Switch to the **G'MIC Studio** module.
+3. Search or pick a filter in the list on the left.
+4. Adjust parameters on the right.
+5. **Preview** = smaller/faster sample. **Apply to photo** = full render + import as a new photo.
 
-1. Zoek of klik een filter in de lijst.
-2. Past parameters aan → **Preview** → **Apply to photo**.
+**■ Stop** cancels a running Preview, Apply, or batch.
 
-**Belangrijk:** een filter in de lijst kiezen (ook na zoeken) **leegt de stack**. Je verlaat dan stack-modus en werkt met dat ene filter. Een stap in de stack zelf aanpassen doe je door die stap rechts in de stack aan te klikken — niet door opnieuw in de filterlijst te zoeken.
-
-### Stack (meerdere filters)
-
-De stack staat rechts. Filters lopen van boven naar beneden (max. 8 stappen).
-
-1. Kies een filter, zet de schuiven.
-2. **+ Add to empty slot** — huidige filter + waarden in een nieuw vak.
-3. Herhaal voor volgende stappen.
-4. **Preview stack** / **Apply stack** (de knop telt de actieve stappen).
-
-Op een stap: naam = laden om te bewerken · ●/○ = aan/uit · ↑↓ = volgorde · × = weg · **Clear stack** = alles leeg.
-
-### Sjablonen
-
-Onder de stack: stack bewaren onder een naam, later weer laden. Hetzelfde naam overschrijft. Potlood = hernoemen.
+**Keep EXIF** (next to Apply) copies camera / lens / exposure / capture date from the source onto the new JPEG/PNG.
 
 ---
 
-## Meer foto’s tegelijk
+## Single filter vs stack
 
-**Apply to selection (N)** past het huidige filter of de stack toe op elke geselecteerde Library-foto.
+### Single filter
 
-- Elke foto krijgt een eigen resultaat én een eigen **bake-recept** op die bronfoto.
-- Tijdens Apply/batch blijft de bronfoto vast: wisselen in de filmstrip schrijft niet naar een andere foto.
-- Filters die een tweede laag nodig hebben: selecteer hoofdfoto’s, laatste = andere laag. Die laatste krijgt geen bake.
+1. Search or click a filter in the list.
+2. Adjust parameters → **Preview** → **Apply to photo**.
+
+**Important:** picking a filter in the list (including after search) **clears the stack**. You leave stack mode and work with that one filter. To edit a stack step, click that step in the stack on the right — do not pick it again from the filter list.
+
+### Stack (several filters)
+
+The stack is on the right. Filters run top to bottom (max. 8 steps).
+
+1. Choose a filter and set the sliders.
+2. **+ Add to empty slot** — current filter + values go into a new slot.
+3. Repeat for the next steps.
+4. **Preview stack** / **Apply stack** (the button counts enabled steps).
+
+On a step: name = load to edit · ●/○ = on/off · ↑↓ = order · × = remove · **Clear stack** = empty all.
+
+### Templates
+
+Under the stack: save the stack under a name, load it later. The same name overwrites. Pencil = rename.
 
 ---
 
-## Bake-geschiedenis (recepten)
+## Several photos at once
 
-Na een geslaagde Apply bewaart Studio op de **bronfoto** welk filter of welke stack je gebruikte.
+**Apply to selection (N)** runs the current filter or stack on every selected Library photo.
 
-- Open die bronfoto (Library-focus) om de lijst te zien.
-- Een bake-resultaat toont die lijst **niet** — alleen de bron.
-- Een recept laden → aanpassen → opnieuw Apply = nieuwe bake naast de vorige.
-- Bakins blijven in de Library-stack bij de bron; die stack wordt opengehouden.
+- Each photo gets its own result and its own **bake recipe** on that source photo.
+- During Apply/batch the source photo is locked: switching in the filmstrip does not write to another photo.
+- Filters that need a second layer: select the main photos, last = other layer. That last photo does not get a bake.
 
 ---
 
-## Preview versus Apply
+## Bake history (recipes)
+
+After a successful Apply, Studio stores on the **source photo** which filter or stack you used.
+
+- Open that source photo (Library focus) to see the list.
+- A bake result does **not** show that list — only the source does.
+- Load a recipe → adjust → Apply again = a new bake beside the previous one.
+- Bakins stay in the Library stack with the source; that stack is kept expanded.
+
+---
+
+## Preview vs Apply
 
 | | Preview | Apply / bake |
 |---|---|---|
-| Formaat | Verkleind (standaard lange zijde 1024) | Volle foto (`Apply size` 0) of jouw limiet |
-| Diepte | 8-bit (snel) | JPEG 8-bit, PNG/TIFF 16-bit |
-| Resultaat | Alleen in Studio | Nieuwe catalogusfoto |
+| Size | Scaled down (default long edge 1024) | Full photo (`Apply size` 0) or your limit |
+| Depth | 8-bit (fast) | JPEG 8-bit, PNG/TIFF 16-bit |
+| Result | Only inside Studio | New catalogue photo |
 
-Filters die op randen rekenen (cartoon, graphic novel, potlood) kunnen er op volle resolutie anders uitzien dan in het voorbeeld. Dat is normaal.
+Filters that depend on edges (cartoon, graphic novel, pencil, …) can look different at full resolution than in the preview. That is expected.
 
-In Voorkeuren → **G'MIC Studio**: outputformaat, kwaliteit, bestandsnaam, preview-/apply-grootte, auto-preview-vertraging, auto-stack met bron.
+In Preferences → **G'MIC Studio**: output format, quality, file name, preview/apply size, auto-preview delay, auto-stack with source.
 
 ---
 
 ## Grid, View, Zoom
 
-- **Zoom** op het Studio-voorbeeld (Fit … 8×), muiswiel, slepen als je ingezoomd bent.
-- **Grid**: raster/hulplijnen.
-- **View**: voor/na (Full, splits, duplicate, checkered) nadat er een preview is.
+- **Zoom** on the Studio preview (Fit … 8×), mouse wheel, drag when zoomed in.
+- **Grid**: guides / rulers.
+- **View**: before/after (Full, splits, duplicate, checkered) once a preview exists.
 
 ---
 
-## Opslag: wat zit waar?
+## Where data lives
 
-Handig als je Safelight op een **andere computer** opent.
+Useful when you open Safelight on **another computer**.
 
-| Wat | Waar | Meenemen naar andere PC? |
+| What | Where | Other PC? |
 |---|---|---|
-| Bake-recepten | Project `.safelight/blobs/` (`gmic-studio.bake-history`) | Ja, met hetzelfde project |
-| Bake-bestanden + Library-stack | Foto’s op schijf + `.safelight`-catalogus | Ja, met dat project |
-| Templates, favorieten, stack-UI, prefs, Keep EXIF | `api.settings` op **die** machine | Nee (per computer) |
-| Filtercatalogus-cache | `localStorage` op die machine | Nee (wordt opnieuw opgebouwd) |
+| Bake recipes | Project `.safelight/blobs/` (`gmic-studio.bake-history`) | Yes, with the same project |
+| Bake files + Library stack | Photos on disk + `.safelight` catalogue | Yes, with that project |
+| Templates, favorites, stack UI, prefs, Keep EXIF | `api.settings` on **that** machine | No — per computer |
+| Filter catalogue cache | `localStorage` on that machine | No — rebuilt as needed |
 
-Op een andere machine heb je opnieuw nodig: de plugin, `gmic`, en één keer toestemming voor `api.programs`.
+On another machine you still need: the plugin, `gmic`, and one-time permission for `api.programs`.
 
 ---
 
-## Terminal (optioneel)
+## Terminal (optional)
 
 ```text
 gmic-studio-api status
-gmic-studio-api filters [zoekwoord]
+gmic-studio-api filters [search]
 ```
 
 ---
 
 ## Tips
 
-- Eerst Preview, dan Apply — vooral bij zware filters.
-- Stack bewaren als sjabloon als je hem vaker gebruikt.
-- Batch: filter/stack vastzetten vóór je start; schuiven tijdens de batch tellen niet meer mee.
-- Na Apply: Library-stack van de bron openklappen om bron + bakins naast elkaar te zien.
+- Preview first, then Apply — especially for heavy filters.
+- Save a stack as a template if you reuse it.
+- Batch: freeze filter/stack before you start; slider changes mid-batch do not apply.
+- After Apply: expand the source’s Library stack to see source + bakins side by side.
