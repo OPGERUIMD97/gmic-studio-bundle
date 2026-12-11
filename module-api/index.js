@@ -1,5 +1,5 @@
 /**
- * G'MIC Studio — Safelight top-level module  v0.6.21
+ * G'MIC Studio — Safelight top-level module  v0.6.22
  *
  * Runs gmic via api.programs (Safelight ≥3.2.6).
  * Favorites, filter memory, stack, templates, prefs and Keep EXIF live in
@@ -11,6 +11,8 @@
  * 3. Find / choose gmic once (permissions.programs)
  * 4. Pick a filter, Preview / Apply
  *
+ * v0.6.22: Root safelight.json + Store release zip so the Extensions catalogue
+ *          can name and install Studio.
  * v0.6.21: Stack screenshot in docs.
  * v0.6.20: Public release; screenshot in docs/README.
  * v0.6.19: README/HOWTO: preview can differ from Apply output (size / bit depth).

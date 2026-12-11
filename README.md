@@ -1,7 +1,7 @@
 # G'MIC Studio for Safelight
 
 Filter browser, parameter stack, templates, batch apply and per-photo bake recipes.
-Author: **Mc5** · Version **0.6.21** · License GPL-3.0-or-later
+Author: **Mc5** · Version **0.6.22** · License GPL-3.0-or-later
 
 ![G'MIC Studio](docs/screenshots/gmic-studio.jpg)
 
@@ -38,8 +38,9 @@ Full English guide: **[HOWTO.md](HOWTO.md)** — role vs Safelight tools; Favori
 
 ## Install
 
-Copy `module-api/` into Safelight's plugins folder and name that folder `com.gmic.studio.api`.
-The folder name has to match the id. Restart Safelight.
+**Extensions store (preferred):** once the registry index has refreshed, find **G'MIC Studio** under Modules / Looks / Detail and install from the release zip.
+
+**Manual:** download `gmic-studio-*.zip` from [Releases](https://github.com/OPGERUIMD97/gmic-studio-bundle/releases), or copy `module-api/` into Safelight's plugins folder as `com.gmic.studio.api` (folder name must match the id). Restart Safelight.
 
 1. Open a photo in Develop, or select photos in the Library.
 2. Open the **G'MIC Studio** module.
@@ -78,6 +79,9 @@ Preferences shows this extension as **G'MIC Studio**.
 - `docs/experiment-lab-adapter-contract.md` — Experiment Lab adapters
 
 ## Changelog
+
+### 0.6.22
+- Root safelight.json and a Store install zip so the Extensions catalogue can list and install Studio.
 
 ### 0.6.21
 - Stack screenshot (four Page Curls + Frame) in docs / README.

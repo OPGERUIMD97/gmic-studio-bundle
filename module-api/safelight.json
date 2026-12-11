@@ -1,23 +1,26 @@
 {
   "id": "com.gmic.studio.api",
   "name": "G'MIC Studio",
-  "version": "0.6.21",
+  "version": "0.6.22",
   "description": "G'MIC Studio. Filter stack, per-photo bake recipes, templates and batch apply. Runs gmic through api.programs. To layers sends the result into Image Layers. Needs Safelight ≥3.2.6.",
   "minAppVersion": "3.2.6",
   "author": "Mc5",
   "main": "index.js",
   "categories": [
-    "Detail",
-    "Look"
+    "look",
+    "detail"
   ],
   "keywords": [
     "gmic",
     "filters",
     "effects",
     "programs",
-    "api"
+    "stack",
+    "bake",
+    "module"
   ],
   "license": "GPL-3.0-or-later",
+  "repository": "OPGERUIMD97/gmic-studio-bundle",
   "permissions": {
     "programs": true,
     "reason": "Runs the gmic command-line program you choose (via api.programs) to preview and apply G'MIC filters in Studio."
